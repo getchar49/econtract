@@ -1,0 +1,63 @@
+# DeerFlow Offline Production Environment
+# Usage: docker-compose -f docker/docker-compose-offline.yaml up -d
+#
+# Prerequisites:
+#   - All images must be pre-loaded via `docker load` or `docker pull`
+#   - No internet connection required
+#
+# For older Docker versions that don't support "host-gateway":
+#   Set HOST_IP to your server's actual IP (default: 172.17.0.1)
+#   export HOST_IP=$(ip route | grep docker0 | awk '{print $NF}')
+#
+# Access: http://localhost:${PORT:-2026}
+
+services:
+  # ── Gateway API ────────────────────────────────────────────────────────────
+  gatewayecontract:
+    # build:
+    #   context: ../
+    #   dockerfile: backend/Dockerfile
+    #   args:
+    #     APT_MIRROR: ${APT_MIRROR:-}
+    #     UV_IMAGE: ${UV_IMAGE:-ghcr.io/astral-sh/uv:0.7.20}
+    image: buihau/deer-flow-gateway:latest
+    container_name: econtract-agentic-gateway
+    ports:
+      - "8010:8001"
+    command: sh -c "mkdir -p /app/logs && cd backend && PYTHONPATH=. uv run uvicorn app.gateway.app:app --host 0.0.0.0 --port 8001 --reload --reload-include='*.yaml .env' > /app/logs/gateway.log 2>&1"
+    volumes:
+      - ../backend:/app/backend
+      - /app/backend/.venv
+      - ${DEER_FLOW_CONFIG_PATH:-../config.yaml}:/app/backend/config.yaml:ro
+      - ${DEER_FLOW_EXTENSIONS_CONFIG_PATH:-../extensions_config.json}:/app/backend/extensions_config.json:ro
+      - ../skills:/app/skills:ro
+      - ${DEER_FLOW_HOME:-../backend/.deer-flow}:/app/backend/.deer-flow
+      - ${DEER_FLOW_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+      - ./legacy.cnf:/app/legacy.cnf:ro
+      - ../logs:/app/logs
+    working_dir: /app
+    environment:
+      - CI=true
+      - DEER_FLOW_HOME=/app/backend/.deer-flow
+      - DEER_FLOW_HOST_BASE_DIR=${DEER_FLOW_HOME:-../backend/.deer-flow}
+      - DEER_FLOW_HOST_SKILLS_PATH=${DEER_FLOW_REPO_ROOT:-.}/skills
+      - DEER_FLOW_SANDBOX_HOST=${HOST_IP:-172.17.0.1}
+      - OPENSSL_CONF=/app/legacy.cnf
+      - http_proxy=http://10.39.152.30:3128
+      - https_proxy=http://10.39.152.30:3128
+      - no_proxy=localhost,127.0.0.1,localaddress,.localdomain.com,172.21.0.1,172.20.0.1,172.18.0.1,172.19.0.1,172.17.0.1,10.0.0.0/24,10.0.0.0/28,10.96.0.0/12,gitlab.mobifone.vn,10.2.128.4,auth-sso.mobifone.vn,10.0.128.19
+      - HTTP_PROXY=http://10.39.152.30:3128
+      - HTTPS_PROXY=http://10.39.152.30:3128
+      - NO_PROXY=localhost,127.0.0.1,localaddress,.localdomain.com,172.21.0.1,172.20.0.1,172.18.0.1,172.19.0.1,172.17.0.1,10.0.0.0/24,10.0.0.0/28,10.96.0.0/12,gitlab.mobifone.vn,10.2.128.4,auth-sso.mobifone.vn,10.0.128.19
+    env_file:
+      - ../.env
+    extra_hosts:
+      - "host.docker.internal:${HOST_IP:-172.17.0.1}"
+    networks:
+      - deer-flow
+    restart: unless-stopped
+
+
+networks:
+  deer-flow:
+    driver: bridge
