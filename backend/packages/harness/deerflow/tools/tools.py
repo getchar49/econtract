@@ -14,6 +14,15 @@ from deerflow.tools.builtins import (
     search_created_contract_information,
     search_received_contract_information,
     contract_status_report,
+    # Phase 2
+    get_signing_progress_tool,
+    get_base_email_templates,
+    get_org_email_templates,
+    get_org_email_template_detail,
+    create_org_email_template,
+    update_org_email_template,
+    search_customers,
+    extract_signer_info_from_docx,
 )
 from deerflow.tools.builtins.tool_search import reset_deferred_registry
 
@@ -23,9 +32,19 @@ BUILTIN_TOOLS = [
     # bot_query_tool,
     # present_file_tool,
     ask_clarification_tool,
+    # Phase 1
     search_created_contract_information,
     search_received_contract_information,
     contract_status_report,
+    # Phase 2
+    get_signing_progress_tool,
+    get_base_email_templates,
+    get_org_email_templates,
+    get_org_email_template_detail,
+    create_org_email_template,
+    update_org_email_template,
+    search_customers,
+    extract_signer_info_from_docx,
 ]
 
 SUBAGENT_TOOLS = [

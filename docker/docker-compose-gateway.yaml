@@ -24,7 +24,7 @@ services:
     container_name: econtract-agentic-gateway
     ports:
       - "8010:8001"
-    command: sh -c "mkdir -p /app/logs && cd backend && PYTHONPATH=. uv run uvicorn app.gateway.app:app --host 0.0.0.0 --port 8001 --reload --reload-include='*.yaml .env' > /app/logs/gateway.log 2>&1"
+    command: sh -c "pip install python-docx && mkdir -p /app/logs && cd backend && PYTHONPATH=. uv run uvicorn app.gateway.app:app --host 0.0.0.0 --port 8001 --reload --reload-include='*.yaml .env' > /app/logs/gateway.log 2>&1"
     volumes:
       - ../backend:/app/backend
       - /app/backend/.venv
@@ -45,14 +45,15 @@ services:
       - OPENSSL_CONF=/app/legacy.cnf
       - http_proxy=http://10.39.152.30:3128
       - https_proxy=http://10.39.152.30:3128
-      - no_proxy=localhost,127.0.0.1,localaddress,.localdomain.com,172.21.0.1,172.20.0.1,172.18.0.1,172.19.0.1,172.17.0.1,10.0.0.0/24,10.0.0.0/28,10.96.0.0/12,gitlab.mobifone.vn,10.2.128.4,auth-sso.mobifone.vn,10.0.128.19
+      - no_proxy=localhost,127.0.0.1,localaddress,.localdomain.com,172.21.0.1,172.20.0.1,172.18.0.1,172.19.0.1,172.17.0.1,10.0.0.0/24,10.0.0.0/28,10.96.0.0/12,gitlab.mobifone.vn,10.2.128.4,auth-sso.mobifone.vn,10.0.128.19,route-successive-falcon-tt3-gpth-aiagent.apps.cloudgpu.mbf.vn
       - HTTP_PROXY=http://10.39.152.30:3128
       - HTTPS_PROXY=http://10.39.152.30:3128
-      - NO_PROXY=localhost,127.0.0.1,localaddress,.localdomain.com,172.21.0.1,172.20.0.1,172.18.0.1,172.19.0.1,172.17.0.1,10.0.0.0/24,10.0.0.0/28,10.96.0.0/12,gitlab.mobifone.vn,10.2.128.4,auth-sso.mobifone.vn,10.0.128.19
+      - NO_PROXY=localhost,127.0.0.1,localaddress,.localdomain.com,172.21.0.1,172.20.0.1,172.18.0.1,172.19.0.1,172.17.0.1,10.0.0.0/24,10.0.0.0/28,10.96.0.0/12,gitlab.mobifone.vn,10.2.128.4,auth-sso.mobifone.vn,10.0.128.19,route-successive-falcon-tt3-gpth-aiagent.apps.cloudgpu.mbf.vn
     env_file:
       - ../.env
     extra_hosts:
       - "host.docker.internal:${HOST_IP:-172.17.0.1}"
+      - "route-successive-falcon-tt3-gpth-aiagent.apps.cloudgpu.mbf.vn:10.2.50.9"
     networks:
       - deer-flow
     restart: unless-stopped

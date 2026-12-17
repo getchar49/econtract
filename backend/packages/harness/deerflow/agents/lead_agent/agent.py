@@ -1,3 +1,4 @@
+from deerflow import config
 import logging
 
 from langchain.agents import create_agent
@@ -326,16 +327,16 @@ def make_lead_agent(config: RunnableConfig):
 
     config["metadata"].update(
         {
-            "agent_name": agent_name or "default",
-            "model_name": model_name or "default",
-            "thinking_enabled": thinking_enabled,
-            "reasoning_effort": reasoning_effort,
-            "is_plan_mode": is_plan_mode,
-            "subagent_enabled": subagent_enabled,
-            "bot_id": bot_id,
-            "context_length": model_config.max_tokens,
-            "langfuse_user_id": 'deerflow',
-            "langfuse_session_id": bot_id
+            "agent_name": str(agent_name or "default"),
+            "model_name": str(model_name or "default"),
+            "thinking_enabled": str(thinking_enabled),
+            "reasoning_effort": str(reasoning_effort or "none"),
+            "is_plan_mode": str(is_plan_mode),
+            "subagent_enabled": str(subagent_enabled),
+            "bot_id": str(bot_id),
+            "context_length": str(model_config.max_tokens),
+            "langfuse_user_id": "deerflow",
+            "langfuse_session_id": str(bot_id),
         }
     )
 

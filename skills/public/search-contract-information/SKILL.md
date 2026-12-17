@@ -95,3 +95,54 @@ Anh/chị có thể xem chi tiết hợp đồng tại link: https://econtractde
 
 Nếu không tìm thấy kết quả từ tool:
 "Rất tiếc, tôi không tìm thấy hợp đồng nào khớp với yêu cầu của anh/chị. Vui lòng kiểm tra lại thông tin tìm kiếm."
+
+---
+
+## Tra cứu tiến độ ký kết (Phase 2)
+
+### When to Use
+
+Trigger this flow khi user hỏi về tiến độ ký, ai đã ký, ai chưa ký:
+
+* "Tiến độ ký hợp đồng 393113"
+* "Ai đã ký hợp đồng này rồi?"
+* "Hợp đồng này ký đến đâu rồi?"
+* "Kiểm tra trạng thái ký kết hợp đồng"
+
+### Flow
+
+#### Step 1: Xác định contract_id
+
+**Trường hợp A:** User cung cấp trực tiếp contract_id → chuyển sang Step 2.
+
+**Trường hợp B:** User chỉ cung cấp tên/mã HĐ → dùng tool `search_created_contract_information` hoặc `search_received_contract_information` để tìm contract_id trước, rồi chuyển Step 2.
+
+**Agent (trường hợp B):** "Tôi sẽ tìm hợp đồng trước để lấy mã ID..."
+→ Gọi search tool → lấy ID từ kết quả.
+
+#### Step 2: Lấy tiến độ ký
+
+**Agent:** Gọi tool `get_signing_progress(contract_id=...)`.
+
+#### Step 3: Trả kết quả
+
+**Agent:** Hiển thị kết quả bao gồm:
+- Trạng thái tổng thể hợp đồng
+- Tiến độ: X/Y đã hoàn thành (Z%)
+- Bảng chi tiết từng người xử lý (tên, vai trò, trạng thái, ngày xử lý)
+- Link chi tiết hợp đồng
+
+### Tool Used
+
+| Tool | Mục đích |
+|---|---|
+| `get_signing_progress` | Lấy chi tiết tiến độ ký của hợp đồng |
+| `search_created_contract_information` | Tìm contract_id nếu user chỉ cung cấp tên/mã |
+
+### Sample
+
+**User:** "Cho tôi biết tiến độ ký của hợp đồng lao động MDH"
+**Agent:**
+1. Gọi `search_created_contract_information(keyword="MDH")` → tìm được ID 393113
+2. Gọi `get_signing_progress(contract_id="393113")`
+3. Trả kết quả tiến độ ký

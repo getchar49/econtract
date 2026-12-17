@@ -1,6 +1,7 @@
 import logging
 import os
 import requests
+from datetime import datetime
 from typing import Optional
 from langchain.tools import ToolRuntime, tool
 from langgraph.typing import ContextT
@@ -9,12 +10,17 @@ from deerflow.agents.thread_state import ThreadState
 logger = logging.getLogger(__name__)
 
 FIELD_MAPPING_CONTRACT_CREATED = {
-    "id": "ID tài liệu",
+    "id": "ID tài liệu (contract_id)",
+    "contract_id": "ID tài liệu (contract_id)",
     "name": "Tên tài liệu",
+    "document_name": "Tên tài liệu",
     "code": "Mã tài liệu",
+    "document_code": "Mã tài liệu",
     "contract_no": "Số hợp đồng",
+    "document_no": "Số hợp đồng",
     "sign_time": "Thời gian hết hạn ký",
     "type_id": "Loại tài liệu",
+    "type_name": "Tên loại tài liệu",
     "status": "Trạng thái",
     "organization_id": "ID tổ chức",
     "created_at": "Ngày tạo",
@@ -25,13 +31,13 @@ FIELD_MAPPING_CONTRACT_CREATED = {
 }
 
 FIELD_MAPPING_CONTRACT_RECEIVED = {
-    "id": "ID bản ghi",
+    "id": "ID bản ghi người nhận",
     "name": "Tên người xử lý",
-    "email": "Email",
+    "email": "Email người xử lý",
     "phone": "Số điện thoại",
     "role": "Vai trò",
     "ordering": "Thứ tự",
-    "status": "Trạng thái xử lý",
+    "status": "Trạng thái xử lý của người nhận",
     "is_attached_files": "Có file đính kèm",
     "contract_uid": "UID hợp đồng",
 }
@@ -50,42 +56,138 @@ STATUS_MAPPING = {
 }
 
 
+def _ensure_service_prefix(url: Optional[str]) -> str:
+    """Ensure econtractdev URL always includes /service/api/ prefix."""
+    if not url:
+        return ""
+    url = url.strip().rstrip("/")
+    if "econtractdev.mobifone.ai/api/" in url:
+        url = url.replace(
+            "econtractdev.mobifone.ai/api/",
+            "econtractdev.mobifone.ai/service/api/",
+        )
+    return url
+
+
+def _normalize_date(date_str: Optional[str]) -> str:
+    """Accept both dd/MM/yyyy and yyyy-MM-dd and normalize to yyyy-MM-dd for API."""
+    if not date_str or not str(date_str).strip():
+        return ""
+    s = str(date_str).strip()
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%Y/%m/%d", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return s
+
+
 def process_contract_data(raw_json: dict) -> str:
     contracts = raw_json.get("entities", [])
+    total_elements = raw_json.get("total_elements", raw_json.get("totalElements", len(contracts)))
+    total_pages = raw_json.get("total_pages", raw_json.get("totalPages", 1))
 
     if not contracts:
-        return "Không tìm thấy tài liệu nào."
+        return "Không tìm thấy tài liệu nào (Tổng số hợp đồng thỏa mãn điều kiện: 0)."
 
-    result_str = ""
+    if total_elements > len(contracts):
+        result_str = (
+            f"📊 KẾT QUẢ THỐNG KÊ & TÌM KIẾM:\n"
+            f"- TỔNG SỐ HỢP ĐỒNG / TÀI LIỆU THỎA MÃN ĐIỀU KIỆN (total_elements): **{total_elements}** hợp đồng (Tổng cộng {total_pages} trang).\n"
+            f"- Lưu ý phân trang: Bảng dữ liệu dưới đây chỉ hiển thị **{len(contracts)}** hợp đồng mới nhất của Trang 1/{total_pages} (KHÔNG PHẢI toàn bộ chỉ có {len(contracts)} hợp đồng).\n"
+        )
+    else:
+        result_str = (
+            f"📊 KẾT QUẢ THỐNG KÊ & TÌM KIẾM:\n"
+            f"- TỔNG SỐ HỢP ĐỒNG / TÀI LIỆU THỎA MÃN ĐIỀU KIỆN (total_elements): **{total_elements}** hợp đồng.\n"
+        )
+
     for idx, item in enumerate(contracts, start=1):
         result_str += f"\n[Tài liệu {idx}]\n"
+        # Luôn in Tên tài liệu và Trạng thái lên đầu tiên để AI không bao giờ bỏ sót
+        doc_name = item.get("name") or item.get("document_name") or "Không rõ tên"
+        raw_status = item.get("status")
+        try:
+            status_label = STATUS_MAPPING.get(int(raw_status), raw_status)
+        except (ValueError, TypeError):
+            status_label = raw_status
+        result_str += f"- Tên tài liệu: {doc_name}\n"
+        result_str += f"- Trạng thái: {status_label}\n"
+
         for key, value in item.items():
-            if isinstance(value, (dict, list)):
+            if key in ("name", "document_name", "status") or isinstance(value, (dict, list)):
                 continue
             field_name = FIELD_MAPPING_CONTRACT_CREATED.get(key, key)
-            if key == "status":
-                try:
-                    value = STATUS_MAPPING.get(int(value), value)
-                except (ValueError, TypeError):
-                    pass
             result_str += f"- {field_name}: {value}\n"
-        
-        if "id" in item:
-            result_str += f"- Link chi tiết: https://econtractdev.mobifone.ai/main/form-contract/detail/{item['id']}\n"
 
+        doc_id = item.get("id") or item.get("contract_id")
+        if doc_id and "detail_url" not in item:
+            result_str += f"- Link chi tiết: https://econtractdev.mobifone.ai/main/form-contract/detail/{doc_id}\n"
+
+    result_str += (
+        "\n⚠️ CHỈ DẪN HIỂN THỊ BẮT BUỘC CHO AGENT (THEO KỊCH BẢN NGHIỆM THU):\n"
+        f"- QUY TẮC BÁO CÁO TỔNG SỐ LƯỢNG (BẮT BUỘC): Tổng số hợp đồng thỏa mãn điều kiện trên hệ thống là **{total_elements} hợp đồng**. "
+        f"Khi trả lời người dùng về số lượng hợp đồng, BẮT BUỘC phải nói chính xác là có tổng cộng **{total_elements} hợp đồng** "
+        f"(TUYỆT ĐỐI KHÔNG trả lời tổng số là {len(contracts)} khi tổng số thực tế là {total_elements}, vì {len(contracts)} chỉ là kích thước hiển thị của 1 trang phân trang). "
+        + (
+            f"Hãy dẫn nhập trước bảng bằng câu: 'Có tổng cộng **{total_elements}** hợp đồng thỏa mãn điều kiện. Dưới đây là danh sách {len(contracts)} hợp đồng mới nhất (Trang 1/{total_pages}):'\n"
+            if total_elements > len(contracts)
+            else ""
+        )
+        + "- Nếu chỉ có 1 tài liệu: Trả lời rõ **Tên tài liệu** và **Trạng thái** của tài liệu đó, kèm các thông tin chi tiết (Số hợp đồng, UID hợp đồng, Ngày tạo, Thời gian hết hạn ký, Link chi tiết).\n"
+        "- Nếu có nhiều hơn 1 tài liệu: Hiển thị bảng danh sách tài liệu, trong đó **BẮT BUỘC PHẢI CÓ cột `Tên tài liệu` và cột `Trạng thái`** (Thứ tự cột chuẩn: `| STT | Tên tài liệu | Số hợp đồng | Trạng thái | Ngày tạo | UID hợp đồng | Link chi tiết |`).\n"
+        "- Nếu người dùng muốn xem **tiến độ ký kết** hoặc **thông tin đối tác/các bên ký**: Hãy lấy giá trị `ID tài liệu (contract_id)` (số nguyên) của hợp đồng đó truyền vào tool `get_signing_progress`."
+    )
     return result_str
 
 
 def process_received_contract_data(raw_json: dict) -> str:
     contracts = raw_json.get("entities", [])
+    total_elements = raw_json.get("total_elements", raw_json.get("totalElements", len(contracts)))
+    total_pages = raw_json.get("total_pages", raw_json.get("totalPages", 1))
 
     if not contracts:
-        return "Không tìm thấy tài liệu nào."
+        return "Không tìm thấy tài liệu đã nhận nào (Tổng số hợp đồng thỏa mãn điều kiện: 0)."
 
-    result_str = ""
+    if total_elements > len(contracts):
+        result_str = (
+            f"📥 KẾT QUẢ THỐNG KÊ & TÌM KIẾM TÀI LIỆU ĐÃ NHẬN:\n"
+            f"- TỔNG SỐ TÀI LIỆU ĐÃ NHẬN THỎA MÃN ĐIỀU KIỆN (total_elements): **{total_elements}** tài liệu (Tổng cộng {total_pages} trang).\n"
+            f"- Lưu ý phân trang: Bảng dữ liệu dưới đây chỉ hiển thị **{len(contracts)}** tài liệu mới nhất của Trang 1/{total_pages} (KHÔNG PHẢI toàn bộ chỉ có {len(contracts)} tài liệu).\n"
+        )
+    else:
+        result_str = (
+            f"📥 KẾT QUẢ THỐNG KÊ & TÌM KIẾM TÀI LIỆU ĐÃ NHẬN:\n"
+            f"- TỔNG SỐ TÀI LIỆU ĐÃ NHẬN THỎA MÃN ĐIỀU KIỆN (total_elements): **{total_elements}** tài liệu.\n"
+        )
+
     for idx, item in enumerate(contracts, start=1):
         result_str += f"\n[Tài liệu đã nhận {idx}]\n"
-        
+
+        participant = item.get("participant", {}) or {}
+        contract = participant.get("contract", {}) or {}
+        contract_id = contract.get("id") or item.get("contract_id")
+        doc_name = contract.get("name") or item.get("contract_name") or item.get("document_name", "")
+
+        if contract_id is not None:
+            result_str += f"- ID tài liệu (contract_id dùng để tra cứu tiến độ ký): {contract_id}\n"
+        if doc_name:
+            result_str += f"- Tên tài liệu: {doc_name}\n"
+
+        # Thông tin hợp đồng gốc bên trong participant.contract
+        if contract:
+            for key, value in contract.items():
+                if key in ("id", "name") or isinstance(value, (dict, list)):
+                    continue
+                field_name = FIELD_MAPPING_CONTRACT_CREATED.get(key, key)
+                if key == "status":
+                    try:
+                        value = STATUS_MAPPING.get(int(value), value)
+                    except (ValueError, TypeError):
+                        pass
+                result_str += f"- {field_name}: {value}\n"
+
+        # Thông tin người nhận / xử lý
         for key, value in item.items():
             if isinstance(value, (dict, list)):
                 continue
@@ -96,34 +198,30 @@ def process_received_contract_data(raw_json: dict) -> str:
                 except (ValueError, TypeError):
                     pass
             result_str += f"- {field_name}: {value}\n"
-        
-        if "sign_type" in item:
-            sign_types = [st.get("name") for st in item["sign_type"] if isinstance(st, dict) and "name" in st]
+
+        if "sign_type" in item and isinstance(item["sign_type"], list):
+            sign_types = [
+                st.get("name")
+                for st in item["sign_type"]
+                if isinstance(st, dict) and "name" in st
+            ]
             if sign_types:
                 result_str += f"- Loại ký: {', '.join(sign_types)}\n"
-                
-        participant = item.get("participant", {})
-        contract = participant.get("contract", {})
-        contract_id = None
-        if contract:
-            contract_id = contract.get("id")
-            for key, value in contract.items():
-                if isinstance(value, (dict, list)):
-                    continue
-                field_name = FIELD_MAPPING_CONTRACT_CREATED.get(key, key)
-                if key == "status":
-                    try:
-                        value = STATUS_MAPPING.get(int(value), value)
-                    except (ValueError, TypeError):
-                        pass
-                result_str += f"- {field_name}: {value}\n"
 
-        if not contract_id:
-            contract_id = item.get("contract_uid")
-            
-        if contract_id:
-            result_str += f"- Link chi tiết: https://econtractdev.mobifone.ai/main/form-contract/detail/{contract_id}\n"
-                
+        if participant.get("name"):
+            result_str += f"- Đơn vị/Đối tác tham gia: {participant.get('name')}\n"
+
+        link_id = contract_id if contract_id is not None else item.get("contract_uid")
+        if link_id:
+            result_str += f"- Link chi tiết: https://econtractdev.mobifone.ai/main/form-contract/detail/{link_id}\n"
+
+    result_str += (
+        "\n⚠️ CHỈ DẪN HIỂN THỊ BẮT BUỘC CHO AGENT:\n"
+        f"- QUY TẮC BÁO CÁO TỔNG SỐ LƯỢNG (BẮT BUỘC): Tổng số tài liệu đã nhận thỏa mãn điều kiện là **{total_elements} tài liệu**. "
+        f"Khi trả lời người dùng về số lượng, BẮT BUỘC phải báo chính xác **{total_elements}** (tuyệt đối KHÔNG báo là {len(contracts)} khi tổng số thực tế là {total_elements}).\n"
+        "- Luôn hiển thị rõ **Tên tài liệu** và **Trạng thái** của tài liệu (nếu >1 tài liệu, bảng kết quả BẮT BUỘC có cột `Tên tài liệu` và `Trạng thái`).\n"
+        "- Khi cần gọi `get_signing_progress` để xem chi tiết tiến độ ký kết của tài liệu nào, hãy truyền `ID tài liệu (contract_id)` (hoặc `UID hợp đồng`) của tài liệu đó."
+    )
     return result_str
 
 
@@ -138,18 +236,19 @@ def get_contract_created(
     page: int = 0,
     size: int = 10,
 ) -> str:
-    
-    url = os.getenv("URL_GET_CONTRACT_CREATED")
+    url = _ensure_service_prefix(os.getenv("URL_GET_CONTRACT_CREATED"))
+    if not url:
+        return "Lỗi: Không tìm thấy biến môi trường URL_GET_CONTRACT_CREATED."
 
     params = {
         "page": page,
         "size": size,
-        "keyword": keyword,
-        "contract_no": contract_no,
-        "from_date": from_date,
-        "to_date": to_date,
-        "status": status,
-        "handler_name": handler_name,
+        "keyword": keyword or "",
+        "contract_no": contract_no or "",
+        "from_date": _normalize_date(from_date),
+        "to_date": _normalize_date(to_date),
+        "status": status if status is not None else -1,
+        "handler_name": handler_name or "",
     }
 
     headers = {
@@ -195,19 +294,20 @@ def get_contract_received(
     page: int = 0,
     size: int = 10,
 ) -> str:
-    
-    url = os.getenv("URL_GET_CONTRACT_RECIEVED")
+    url = _ensure_service_prefix(os.getenv("URL_GET_CONTRACT_RECIEVED"))
+    if not url:
+        return "Lỗi: Không tìm thấy biến môi trường URL_GET_CONTRACT_RECIEVED."
 
     params = {
         "page": page,
         "size": size,
-        "keyword": keyword,
-        "contract_no": contract_no,
-        "from_date": from_date,
-        "to_date": to_date,
-        "contractStatus": contractStatus,
-        "status": status,
-        "name_or_email_customer": name_or_email_customer,
+        "keyword": keyword or "",
+        "contract_no": contract_no or "",
+        "from_date": _normalize_date(from_date),
+        "to_date": _normalize_date(to_date),
+        "contractStatus": contractStatus if contractStatus is not None else -1,
+        "status": status if status is not None else -1,
+        "name_or_email_customer": name_or_email_customer or "",
         "organization_id": organization_id,
     }
 
@@ -253,20 +353,31 @@ def search_created_contract_information(
     page: int = 0,
     size: int = 10,
 ) -> str:
-    """
-    Tìm kiếm tài liệu/hợp đồng đã tạo.
+    """Tìm kiếm danh sách tài liệu/hợp đồng đã tạo, đếm tổng số lượng theo điều kiện lọc và tra cứu trạng thái của tài liệu.
+
+    BẮT BUỘC SỬ DỤNG TOOL NÀY KHI:
+    - Người dùng yêu cầu đếm số lượng, xem/tra cứu trạng thái của tài liệu hoặc liệt kê danh sách hợp đồng theo:
+      + Tên tài liệu hoặc mã UID tài liệu (`keyword`)
+      + Số hợp đồng (`contract_no`)
+      + Thời gian tạo tài liệu (`from_date`, `to_date` - ví dụ: 'các hợp đồng tạo trong tháng 10/2026' -> truyền `from_date='2026-10-01'`, `to_date='2026-10-31'`; 'trong quý III/2026' -> truyền `from_date='2026-07-01'`, `to_date='2026-09-30'`)
+      + Trạng thái tài liệu (`status`: -1=Tất cả, 0=Nháp, 10=Đã tạo, 20=Đang xử lý, 30=Đã ký hoàn thành, 31=Từ chối, 32=Đã hủy, 40=Đã thanh lý, 1=Sắp hết hạn, 2=Hết hạn)
+      + Tên người xử lý (`handler_name`)
+
+    Quy tắc hiển thị kết quả:
+    - Khi nêu tổng số lượng hợp đồng thỏa mãn điều kiện, BẮT BUỘC lấy theo đúng giá trị `total_elements` trong kết quả trả về (không lấy số dòng của trang đầu tiên).
+    - Nếu tìm thấy 1 tài liệu: Trả lại Tên tài liệu, Trạng thái và thông tin chi tiết của tài liệu đó.
+    - Nếu tìm thấy nhiều hơn 1 tài liệu: Hiển thị bảng danh sách tài liệu kèm cột `Tên tài liệu` và `Trạng thái`.
 
     Args:
-        keyword: Tên hoặc mã tài liệu.
-        contract_no: Số hợp đồng.
-        from_date: Ngày tạo từ (yyyy-MM-dd).
-        to_date: Ngày tạo đến (yyyy-MM-dd).
-        status: Trạng thái tài liệu.
-        handler_name: Tên người xử lý.
-        page: Trang hiện tại.
-        size: Số bản ghi/trang.
+        keyword: Tên tài liệu hoặc mã UID tài liệu (mặc định "").
+        contract_no: Số hợp đồng (mặc định "").
+        from_date: Ngày tạo từ, định dạng yyyy-MM-dd hoặc dd/MM/yyyy (mặc định "").
+        to_date: Ngày tạo đến, định dạng yyyy-MM-dd hoặc dd/MM/yyyy (mặc định "").
+        status: Mã trạng thái tài liệu (-1 là tất cả, 0: Nháp, 20: Đang xử lý, 30: Đã ký hoàn thành, 31: Từ chối, 32: Đã hủy, 2: Hết hạn).
+        handler_name: Tên người xử lý (mặc định "").
+        page: Trang hiện tại (mặc định 0).
+        size: Số bản ghi mỗi trang (mặc định 10).
     """
-
     config = runtime.config.get("configurable", {})
     token_authorization = config.get("token_authorization")
 
@@ -275,12 +386,12 @@ def search_created_contract_information(
 
     return get_contract_created(
         token_authorization=token_authorization,
-        keyword=keyword,
-        contract_no=contract_no,
-        from_date=from_date,
-        to_date=to_date,
-        status=status,
-        handler_name=handler_name,
+        keyword=keyword or "",
+        contract_no=contract_no or "",
+        from_date=from_date or "",
+        to_date=to_date or "",
+        status=status if status is not None else -1,
+        handler_name=handler_name or "",
         page=page,
         size=size,
     )
@@ -299,22 +410,19 @@ def search_received_contract_information(
     page: int = 0,
     size: int = 10,
 ) -> str:
-    """
-    Tìm kiếm tài liệu/hợp đồng đã nhận.
+    """Tìm kiếm danh sách tài liệu/hợp đồng đã nhận (hợp đồng gửi đến từ đối tác/khách hàng hoặc người dùng tham gia xử lý).
 
     Args:
-        keyword: Tên hoặc mã tài liệu.
+        keyword: Tên hoặc mã UID tài liệu.
         contract_no: Số hợp đồng.
-        from_date: Ngày tạo từ (yyyy-MM-dd).
-        to_date: Ngày tạo đến (yyyy-MM-dd).
-        contractStatus: Trạng thái tổng thể của hợp đồng.
-        status: Trạng thái xử lý của chính người nhận/người ký.
-        name_or_email_customer: Tên hoặc email người tạo tài liệu.
-        organization_id: ID tổ chức của người tạo tài liệu.
-        page: Trang hiện tại.
-        size: Số bản ghi/trang.
+        from_date: Ngày tạo từ (yyyy-MM-dd hoặc dd/MM/yyyy).
+        to_date: Ngày tạo đến (yyyy-MM-dd hoặc dd/MM/yyyy).
+        contractStatus: Trạng thái tổng thể của hợp đồng (-1: tất cả, 20: Đang xử lý, 30: Đã ký hoàn thành...).
+        status: Trạng thái xử lý của chính người nhận/người ký (-1: tất cả).
+        name_or_email_customer: Tên hoặc email người tạo/khách hàng/đối tác.
+        page: Trang hiện tại (mặc định 0).
+        size: Số bản ghi/trang (mặc định 10).
     """
-
     config = runtime.config.get("configurable", {})
     token_authorization = config.get("token_authorization")
     organization_id = config.get("org_id")
@@ -326,13 +434,13 @@ def search_received_contract_information(
 
     return get_contract_received(
         token_authorization=token_authorization,
-        keyword=keyword,
-        contract_no=contract_no,
-        from_date=from_date,
-        to_date=to_date,
-        contractStatus=contractStatus,
-        status=status,
-        name_or_email_customer=name_or_email_customer,
+        keyword=keyword or "",
+        contract_no=contract_no or "",
+        from_date=from_date or "",
+        to_date=to_date or "",
+        contractStatus=contractStatus if contractStatus is not None else -1,
+        status=status if status is not None else -1,
+        name_or_email_customer=name_or_email_customer or "",
         organization_id=organization_id,
         page=page,
         size=size,

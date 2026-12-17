@@ -539,7 +539,7 @@ def apply_prompt_template(subagent_enabled: bool = False, max_concurrent_subagen
 
     # Format the prompt with dynamic skills and memory
     prompt = SYSTEM_PROMPT_TEMPLATE.format(
-        agent_name=agent_name or "Invoice Agentic",
+        agent_name=agent_name or "MobiFone eContract",
         soul=get_agent_soul(bot_id, agent_name),
         skills_section=skills_section,
         deferred_tools_section=deferred_tools_section,

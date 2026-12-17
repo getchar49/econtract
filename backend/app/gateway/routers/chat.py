@@ -452,6 +452,18 @@ async def _stream_generator(
                     continue
 
                 content = data.get("content", "")
+                if data.get("name") == "ask_clarification":
+                    yield _sse_frame(
+                        "message",
+                        {
+                            "request_id": request_id,
+                            "thread_id": thread_id,
+                            "type": "ai",
+                            "content": content,
+                            "id": data.get("id"),
+                        },
+                    )
+                    continue
                 if data.get("name") == "bot_query":
                     content = content[:200] + "..." if len(content) > 200 else content
                 yield _sse_frame(
