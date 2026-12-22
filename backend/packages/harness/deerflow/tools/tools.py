@@ -1,4 +1,5 @@
 import logging
+import os
 import re
 
 from langchain.tools import BaseTool
@@ -23,6 +24,7 @@ from deerflow.tools.builtins import (
     update_org_email_template,
     search_customers,
     extract_signer_info_from_docx,
+    export_statistical_report_excel,
 )
 from deerflow.tools.builtins.tool_search import reset_deferred_registry
 
@@ -82,6 +84,11 @@ def get_available_tools(
 
     # Conditionally add tools based on config
     builtin_tools = BUILTIN_TOOLS.copy()
+
+    # TN2 Excel Export tool (opt-in via env flag until PTPM finalizes API contract)
+    if os.getenv("ENABLE_EXCEL_EXPORT_TOOL", "").strip().lower() == "true":
+        builtin_tools.append(export_statistical_report_excel)
+        logger.info("Including export_statistical_report_excel (ENABLE_EXCEL_EXPORT_TOOL=true)")
 
     # Add subagent tools only if enabled via runtime parameter
     if subagent_enabled:

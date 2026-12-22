@@ -55,12 +55,15 @@ Trả về: "Anh/chị muốn tạo mẫu email mới. Vui lòng chọn mẫu em
 **Agent:** Lưu lại nội dung.
 
 #### Step 7: Xác nhận và tạo
-**Agent:** Gọi tool `create_org_email_template(code=..., name=..., mail_template=...)`.
+**Agent:** Gọi tool `create_org_email_template`:
+- Nếu giữ nguyên nội dung gốc: truyền `mail_template="KEEP_BASE_HTML"`.
+- Nếu sửa 1 đoạn văn bản trong nội dung: truyền `old_text` và `new_text`.
+- Nếu sửa nhiều đoạn cùng lúc: truyền `edits=[{"old_text": "...", "new_text": "..."}, ...]`.
 
 ### Flow B: Chỉnh sửa mẫu email
 
 #### Step 1: Hiển thị danh sách mẫu tổ chức
-**Agent:** Gọi tool `get_org_email_templates()` để liệt kê mẫu hiện có.
+**Agent:** Gọi tool `get_org_email_templates()` để liệt kê mẫu hiện có (hiển thị kèm **Mã định danh (ID)** và **Liên kết mẫu** nếu tool trả về).
 
 "Anh/chị vui lòng chọn tên mẫu email cần chỉnh sửa:
 1. [Mẫu 1] (ID: ...)
@@ -70,13 +73,19 @@ Trả về: "Anh/chị muốn tạo mẫu email mới. Vui lòng chọn mẫu em
 #### Step 2: User chọn mẫu
 **Agent:** Gọi tool `get_org_email_template_detail(template_id=...)` để lấy chi tiết.
 
-"Thông tin mẫu email:
+"Thông tin mẫu email (ID: ...):
+- Liên kết mẫu: [...] *(nếu có)*
 - Tiêu đề: [...]
 - Nội dung: [...]
+- Biến khả dụng: [...]
 Anh/chị muốn chỉnh sửa gì?"
 
 #### Step 3: User nhập thông tin chỉnh sửa
-**Agent:** Gọi tool `update_org_email_template(template_id=..., name=..., mail_template=...)`.
+**Agent:** Gọi tool `update_org_email_template`:
+- Nếu chỉ sửa tiêu đề: truyền `mail_template="KEEP_CURRENT_HTML"`.
+- Nếu sửa 1 đoạn nội dung: truyền `old_text` và `new_text`.
+- Nếu sửa nhiều đoạn nội dung cùng lúc: truyền `edits=[{"old_text": "...", "new_text": "..."}, ...]`.
+- Nếu tool báo không tìm thấy đoạn văn bản cần sửa: đối chiếu lại câu chữ hiện có trong mẫu và gọi lại tool (không báo thành công khi tool trả cảnh báo).
 
 ## Validation Rules
 
@@ -85,6 +94,7 @@ Anh/chị muốn chỉnh sửa gì?"
 3. **Mẫu mới không được trùng** — tên mẫu mới không trùng với mẫu đã tạo
 4. **Chỉ sửa mẫu đã tạo** — chỉ có thể chỉnh sửa mẫu tùy chỉnh của tổ chức
 5. **Không xóa data** — khi chỉnh sửa, tiêu đề và nội dung không được bỏ trống
+6. **Bảo toàn HTML & biến `#VAR#`** — ưu tiên `KEEP_BASE_HTML`, `KEEP_CURRENT_HTML`, `old_text`/`new_text`, hoặc `edits` để không làm vỡ khung `<table>`
 
 ## Tools Used
 
@@ -99,10 +109,17 @@ Anh/chị muốn chỉnh sửa gì?"
 ## Output Format
 
 ### Khi tạo thành công
-"Đã tạo mẫu email [Tên mẫu] thành công! Anh/chị có thể sử dụng mẫu này khi gửi email thông báo trên hệ thống eContract."
+Luôn hiển thị đầy đủ **Mã định danh (ID)** và **Liên kết mẫu** (nếu tool trả về):
+"Đã tạo mẫu email [Tên mẫu] thành công!
+- Mã định danh (ID): [ID]
+- Liên kết mẫu: [URL] *(nếu có)*
+Anh/chị có thể bấm vào liên kết trên để xem chi tiết mẫu email trên hệ thống eContract."
 
 ### Khi cập nhật thành công
-"Đã cập nhật mẫu email [Tên mẫu] thành công!"
+Luôn hiển thị đầy đủ **Mã định danh (ID)** và **Liên kết mẫu** (nếu tool trả về):
+"Đã cập nhật mẫu email [Tên mẫu] thành công!
+- Mã định danh (ID): [ID]
+- Liên kết mẫu: [URL] *(nếu có)*"
 
 ### Khi có lỗi
 "Rất tiếc, [mô tả lỗi]. Vui lòng thử lại hoặc kiểm tra thông tin."

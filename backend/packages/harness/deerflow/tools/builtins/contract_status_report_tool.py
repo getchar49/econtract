@@ -45,37 +45,32 @@ def _split_date_range(start_dt: datetime, end_dt: datetime, max_days: int = 31) 
     return chunks
 
 
-@tool("contract_status_report")
-async def contract_status_report(
-    start_date: str, end_date: str, runtime: ToolRuntime[ContextT, ThreadState]
-) -> str:
-    """Tạo báo cáo thống kê số lượng hợp đồng theo trạng thái (Statistical Quantity Report).
+def fetch_contract_status_report_rows(
+    start_date: str,
+    end_date: str,
+    org_id: object,
+    token_authorization: str,
+) -> tuple[list[dict], str | None]:
+    """Fetch and aggregate raw status report rows (splitting ranges > 31 days).
 
-    CHỈ SỬ DỤNG TOOL NÀY khi người dùng yêu cầu rõ ràng về "báo cáo thống kê số lượng", "báo cáo tổng hợp số lượng hợp đồng", hoặc hỏi tổng số lượng hợp đồng theo trạng thái của tổ chức.
-    TUYỆT ĐỐI KHÔNG dùng tool này khi người dùng yêu cầu "liệt kê các hợp đồng", "xem trạng thái hợp đồng", hoặc "tra cứu trạng thái các hợp đồng tạo trong tháng..." (trong các trường hợp đó, BẮT BUỘC phải dùng `search_created_contract_information` để hiển thị danh sách tài liệu kèm trạng thái).
-
-    Args:
-        start_date: Ngày bắt đầu báo cáo theo định dạng dd/mm/yyyy hoặc yyyy-MM-dd (ví dụ: 01/10/2026).
-        end_date: Ngày kết thúc báo cáo theo định dạng dd/mm/yyyy hoặc yyyy-MM-dd (ví dụ: 31/10/2026). Nếu khoảng thời gian > 31 ngày (như cả Quý hoặc cả Năm), tool sẽ tự động chia thành các khoảng <= 31 ngày không chồng lấn và cộng tổng.
+    Returns:
+        (aggregated_rows, error_message). `error_message` is None on success.
     """
     try:
         start_dt = _parse_input_date(start_date)
         end_dt = _parse_input_date(end_date)
     except ValueError:
-        return "Lỗi: Định dạng ngày tháng không hợp lệ. Vui lòng sử dụng định dạng dd/mm/yyyy hoặc yyyy-MM-dd."
+        return [], "Lỗi: Định dạng ngày tháng không hợp lệ. Vui lòng sử dụng định dạng dd/mm/yyyy hoặc yyyy-MM-dd."
 
     if start_dt > end_dt:
-        return "Lỗi: Ngày bắt đầu không được lớn hơn ngày kết thúc."
+        return [], "Lỗi: Ngày bắt đầu không được lớn hơn ngày kết thúc."
 
-    org_id = runtime.config.get("configurable", {}).get("org_id", None)
-    token_authorization = runtime.config.get("configurable", {}).get(
-        "token_authorization", None
-    )
+    if not token_authorization:
+        return [], "Lỗi: Không tìm thấy token xác thực."
 
     api_endpoint = os.getenv("URL_CONTRACT_STATUS_REPORT")
-
     if not api_endpoint:
-        return "Lỗi: Không tìm thấy URL API báo cáo trạng thái hợp đồng trong biến môi trường."
+        return [], "Lỗi: Không tìm thấy URL API báo cáo trạng thái hợp đồng trong biến môi trường."
 
     if "econtractdev.mobifone.ai/api/" in api_endpoint:
         api_endpoint = api_endpoint.replace(
@@ -84,7 +79,6 @@ async def contract_status_report(
         )
 
     url = f"{api_endpoint.rstrip('/')}/{org_id}"
-
     headers = {
         "Authorization": f"Bearer {token_authorization}",
         "Content-Type": "application/json",
@@ -106,7 +100,7 @@ async def contract_status_report(
 
             response = requests.get(url, headers=headers, params=params, timeout=30)
             if response.status_code != 200:
-                return f"Lỗi: API báo cáo trạng thái hợp đồng trả về mã trạng thái {response.status_code}."
+                return [], f"Lỗi: API báo cáo trạng thái hợp đồng trả về mã trạng thái {response.status_code}."
 
             chunk_data = response.json()
             if not isinstance(chunk_data, list):
@@ -137,18 +131,48 @@ async def contract_status_report(
                         aggregated_rows.append(dict(row))
 
         logger.info("Aggregated Response (%d chunks): %s", len(chunks), aggregated_rows)
-        output_payload = {
-            "note_for_agent": (
-                "QUY TẮC DIỄN GIẢI BẮT BUỘC (Theo đặc tả tích hợp Mục 4.2.1 & 5.2): "
-                "1. Phần tử đầu tiên (data[0]) là TỔNG TOÀN CÂY TỔ CHỨC (đã bao gồm số liệu của tất cả các đơn vị con bên dưới). "
-                "Các phần tử tiếp theo (data[1..n]) là từng đơn vị con trực tiếp. TUYỆT ĐỐI KHÔNG cộng dồn dòng đầu tiên với các dòng đơn vị con. "
-                "2. Ý nghĩa các trường: processed = Đã hoàn thành, processing = Đang xử lý, prepare_expires = Sắp hết hạn (tập con của Đang xử lý, không cộng riêng vào total), "
-                "rejected = Từ chối, canceled = Đã hủy, expired = Quá hạn, liquidated = Đã thanh lý, total = Tổng số hợp đồng. "
-                "3. Khi trả lời người dùng, hãy dùng tên tiếng Việt thuần túy (ví dụ: 'Đã hoàn thành', 'Đang xử lý'), không in tên biến tiếng Anh như '(trạng thái processed)'."
-            ),
-            "data": aggregated_rows,
-        }
-        return json.dumps(output_payload, ensure_ascii=False)
+        return aggregated_rows, None
     except requests.RequestException as e:
         logger.error("Report request failed: %s", e)
-        return "Lỗi: Đã xảy ra sự cố kết nối khi gọi API báo cáo trạng thái hợp đồng."
+        return [], "Lỗi: Đã xảy ra sự cố kết nối khi gọi API báo cáo trạng thái hợp đồng."
+
+
+@tool("contract_status_report")
+async def contract_status_report(
+    start_date: str, end_date: str, runtime: ToolRuntime[ContextT, ThreadState]
+) -> str:
+    """Tạo báo cáo thống kê số lượng hợp đồng theo trạng thái (Statistical Quantity Report).
+
+    CHỈ SỬ DỤNG TOOL NÀY khi người dùng yêu cầu rõ ràng về "báo cáo thống kê số lượng", "báo cáo tổng hợp số lượng hợp đồng", hoặc hỏi tổng số lượng hợp đồng theo trạng thái của tổ chức.
+    TUYỆT ĐỐI KHÔNG dùng tool này khi người dùng yêu cầu "liệt kê các hợp đồng", "xem trạng thái hợp đồng", hoặc "tra cứu trạng thái các hợp đồng tạo trong tháng..." (trong các trường hợp đó, BẮT BUỘC phải dùng `search_created_contract_information` để hiển thị danh sách tài liệu kèm trạng thái).
+
+    Args:
+        start_date: Ngày bắt đầu báo cáo theo định dạng dd/mm/yyyy hoặc yyyy-MM-dd (ví dụ: 01/10/2026).
+        end_date: Ngày kết thúc báo cáo theo định dạng dd/mm/yyyy hoặc yyyy-MM-dd (ví dụ: 31/10/2026). Nếu khoảng thời gian > 31 ngày (như cả Quý hoặc cả Năm), tool sẽ tự động chia thành các khoảng <= 31 ngày không chồng lấn và cộng tổng.
+    """
+    org_id = runtime.config.get("configurable", {}).get("org_id", None)
+    token_authorization = runtime.config.get("configurable", {}).get(
+        "token_authorization", None
+    )
+
+    aggregated_rows, err = fetch_contract_status_report_rows(
+        start_date=start_date,
+        end_date=end_date,
+        org_id=org_id,
+        token_authorization=token_authorization or "",
+    )
+    if err:
+        return err
+
+    output_payload = {
+        "note_for_agent": (
+            "QUY TẮC DIỄN GIẢI BẮT BUỘC (Theo đặc tả tích hợp Mục 4.2.1 & 5.2): "
+            "1. Phần tử đầu tiên (data[0]) là TỔNG TOÀN CÂY TỔ CHỨC (đã bao gồm số liệu của tất cả các đơn vị con bên dưới). "
+            "Các phần tử tiếp theo (data[1..n]) là từng đơn vị con trực tiếp. TUYỆT ĐỐI KHÔNG cộng dồn dòng đầu tiên với các dòng đơn vị con. "
+            "2. Ý nghĩa các trường: processed = Đã hoàn thành, processing = Đang xử lý, prepare_expires = Sắp hết hạn (tập con của Đang xử lý, không cộng riêng vào total), "
+            "rejected = Từ chối, canceled = Đã hủy, expired = Quá hạn, liquidated = Đã thanh lý, total = Tổng số hợp đồng. "
+            "3. Khi trả lời người dùng, hãy dùng tên tiếng Việt thuần túy (ví dụ: 'Đã hoàn thành', 'Đang xử lý'), không in tên biến tiếng Anh như '(trạng thái processed)'."
+        ),
+        "data": aggregated_rows,
+    }
+    return json.dumps(output_payload, ensure_ascii=False)

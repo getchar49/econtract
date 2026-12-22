@@ -341,6 +341,145 @@ def get_contract_received(
         return "Lỗi: Đã xảy ra sự cố kết nối khi gọi API."
 
 
+DEFAULT_EXPORT_MAX_RECORDS = 2000
+
+
+def _fetch_paginated_entities(
+    *,
+    env_var: str,
+    token_authorization: str,
+    base_params: dict,
+    error_label: str,
+    row_mapper=None,
+    page_size: int = 100,
+    max_records: Optional[int] = None,
+) -> tuple[list[dict], int, Optional[str]]:
+    """Generic auto-paginator for eContract paginated search APIs."""
+    url = _ensure_service_prefix(os.getenv(env_var))
+    if not url:
+        return [], 0, f"Lỗi: Không tìm thấy biến môi trường {env_var}."
+
+    limit = max_records if max_records is not None else int(
+        os.getenv("EXCEL_EXPORT_MAX_RECORDS", str(DEFAULT_EXPORT_MAX_RECORDS))
+    )
+    headers = {
+        "Authorization": f"Bearer {token_authorization}",
+        "Content-Type": "application/json",
+    }
+
+    collected: list[dict] = []
+    total_elements = 0
+    page = 0
+
+    try:
+        while len(collected) < limit:
+            req_size = min(page_size, limit - len(collected))
+            params = {**base_params, "page": page, "size": req_size}
+            resp = requests.get(url, headers=headers, params=params, timeout=20)
+            if resp.status_code == 204:
+                break
+            if resp.status_code != 200:
+                logger.error("API Error %s: %s", resp.status_code, resp.text)
+                return [], 0, f"Lỗi: API {error_label} trả về mã {resp.status_code}."
+
+            payload = resp.json() if resp.text else {}
+            entities = payload.get("entities", [])
+            if page == 0:
+                total_elements = int(
+                    payload.get("total_elements", payload.get("totalElements", len(entities))) or 0
+                )
+            if not entities:
+                break
+
+            collected.extend(row_mapper(item) for item in entities) if row_mapper else collected.extend(entities)
+            total_pages = int(payload.get("total_pages", payload.get("totalPages", 1)) or 1)
+            page += 1
+            if page >= total_pages or len(entities) < req_size:
+                break
+
+        return collected[:limit], total_elements or len(collected), None
+    except requests.RequestException as e:
+        logger.error("Paginated %s request failed: %s", error_label, str(e))
+        return [], 0, f"Lỗi: Đã xảy ra sự cố kết nối khi lấy {error_label}."
+
+
+def _flatten_received_contract(item: dict) -> dict:
+    participant = item.get("participant") or {}
+    contract = participant.get("contract") or {}
+    return {
+        "name": contract.get("name") or item.get("contract_name") or item.get("document_name") or "",
+        "contract_no": contract.get("contract_no") or contract.get("document_no") or "",
+        "status": contract.get("status", item.get("status")),
+        "created_at": contract.get("created_at") or "",
+        "sign_time": contract.get("sign_time") or "",
+        "name_user_create": contract.get("name_user_create") or item.get("name") or "",
+        "contract_uid": contract.get("contract_uid") or item.get("contract_uid") or "",
+    }
+
+
+def fetch_all_created_contracts(
+    token_authorization: str,
+    keyword: Optional[str] = "",
+    contract_no: Optional[str] = "",
+    from_date: Optional[str] = "",
+    to_date: Optional[str] = "",
+    status: Optional[int] = -1,
+    handler_name: Optional[str] = "",
+    page_size: int = 100,
+    max_records: Optional[int] = None,
+) -> tuple[list[dict], int, Optional[str]]:
+    """Auto-paginate created contracts for statistical Excel exports."""
+    return _fetch_paginated_entities(
+        env_var="URL_GET_CONTRACT_CREATED",
+        token_authorization=token_authorization,
+        error_label="danh sách hợp đồng đã tạo",
+        base_params={
+            "keyword": keyword or "",
+            "contract_no": contract_no or "",
+            "from_date": _normalize_date(from_date),
+            "to_date": _normalize_date(to_date),
+            "status": status if status is not None else -1,
+            "handler_name": handler_name or "",
+        },
+        page_size=page_size,
+        max_records=max_records,
+    )
+
+
+def fetch_all_received_contracts(
+    token_authorization: str,
+    organization_id: object,
+    keyword: Optional[str] = "",
+    contract_no: Optional[str] = "",
+    from_date: Optional[str] = "",
+    to_date: Optional[str] = "",
+    contractStatus: Optional[int] = -1,
+    status: Optional[int] = -1,
+    name_or_email_customer: Optional[str] = "",
+    page_size: int = 100,
+    max_records: Optional[int] = None,
+) -> tuple[list[dict], int, Optional[str]]:
+    """Auto-paginate received contracts and flatten fields for Excel exports."""
+    return _fetch_paginated_entities(
+        env_var="URL_GET_CONTRACT_RECIEVED",
+        token_authorization=token_authorization,
+        error_label="danh sách hợp đồng đã nhận",
+        base_params={
+            "keyword": keyword or "",
+            "contract_no": contract_no or "",
+            "from_date": _normalize_date(from_date),
+            "to_date": _normalize_date(to_date),
+            "contractStatus": contractStatus if contractStatus is not None else -1,
+            "status": status if status is not None else -1,
+            "name_or_email_customer": name_or_email_customer or "",
+            "organization_id": organization_id,
+        },
+        row_mapper=_flatten_received_contract,
+        page_size=page_size,
+        max_records=max_records,
+    )
+
+
 @tool("search_created_contract_information")
 def search_created_contract_information(
     runtime: ToolRuntime[ContextT, ThreadState],

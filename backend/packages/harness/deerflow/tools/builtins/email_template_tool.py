@@ -10,6 +10,7 @@ Provides CRUD operations for organisation-level email templates:
 All API calls authenticate via the user's eContract Bearer token.
 """
 
+import html as html_lib
 import logging
 import os
 import re
@@ -22,6 +23,37 @@ from langgraph.typing import ContextT
 from deerflow.agents.thread_state import ThreadState
 
 logger = logging.getLogger(__name__)
+
+
+def _build_email_template_detail_url(template_id: object) -> str:
+    """Build web detail URL for an organisation email template from env pattern.
+
+    Reads `URL_EMAIL_TEMPLATE_WEB_DETAIL`, e.g.:
+      - https://<domain>/main/email-template/detail/{id}
+      - https://<domain>/main/email-template/detail
+    Returns empty string if env var or template_id is missing.
+    """
+    tid = str(template_id).strip() if template_id is not None else ""
+    if not tid:
+        return ""
+    pattern = (os.getenv("URL_EMAIL_TEMPLATE_WEB_DETAIL") or "").strip()
+    if not pattern:
+        return ""
+    if "{id}" in pattern:
+        return pattern.replace("{id}", tid)
+    return f"{pattern.rstrip('/')}/{tid}"
+
+
+def _format_template_identity_lines(template_id: object) -> str:
+    """Return standardized ID + detail link lines for org email template responses."""
+    tid = str(template_id).strip() if template_id is not None else ""
+    if not tid:
+        return ""
+    detail_url = _build_email_template_detail_url(tid)
+    lines = f"- Mã định danh (ID): {tid}\n"
+    if detail_url:
+        lines += f"- Liên kết mẫu: {detail_url}\n"
+    return lines
 
 
 def _headers(token: str) -> dict:
@@ -54,9 +86,58 @@ def _extract_readable_text_from_html(html_str: str) -> str:
     text = re.sub(r"<br\s*/?>", "\n", html_str, flags=re.IGNORECASE)
     text = re.sub(r"</p>|</div>|</tr>", "\n", text, flags=re.IGNORECASE)
     text = re.sub(r"<[^>]+>", " ", text)
+    text = html_lib.unescape(text)
     lines = [re.sub(r"\s+", " ", line).strip() for line in text.splitlines()]
     lines = [line for line in lines if line]
     return "\n".join(lines)
+
+
+def _replace_text_in_html(html_str: str, old_text: str, new_text: str) -> tuple[str, bool]:
+    """Replace `old_text` with `new_text` inside HTML while preserving table/block layout.
+
+    Uses a 3-tier strategy:
+      1. Exact substring match.
+      2. Whitespace & HTML-entity (&nbsp;/&#160;/escaped chars) tolerant regex match.
+      3. Inline-tag-tolerant regex match (allows <span>/<b>/<strong>/<i>/<em>/<u>/<font>
+         between words, never crossing block or table tags).
+    """
+    needle = (old_text or "").strip()
+    replacement = (new_text or "").strip() if new_text is not None else ""
+    if not needle:
+        return html_str, False
+
+    # Tier 1: exact substring match
+    if needle in html_str:
+        return html_str.replace(needle, replacement, 1), True
+
+    tokens = needle.split()
+    if not tokens:
+        return html_str, False
+
+    def _token_pattern(tok: str) -> str:
+        escaped_raw = re.escape(tok)
+        escaped_html = re.escape(html_lib.escape(tok, quote=True))
+        if escaped_raw == escaped_html:
+            return escaped_raw
+        return f"(?:{escaped_raw}|{escaped_html})"
+
+    token_patterns = [_token_pattern(t) for t in tokens]
+
+    # Tier 2: flexible whitespace / &nbsp; between tokens
+    ws_sep = r"(?:\s|&nbsp;|&#160;|&#xa0;)+"
+    ws_regex = re.compile(ws_sep.join(token_patterns))
+    updated, count = ws_regex.subn(lambda _: replacement, html_str, count=1)
+    if count > 0:
+        return updated, True
+
+    # Tier 3: allow inline formatting tags between words (never cross block/table tags)
+    inline_sep = r"(?:</?(?:span|b|strong|i|em|u|font)\b[^>]*>|\s|&nbsp;|&#160;|&#xa0;)+"
+    inline_regex = re.compile(inline_sep.join(token_patterns), flags=re.IGNORECASE)
+    updated, count = inline_regex.subn(lambda _: replacement, html_str, count=1)
+    if count > 0:
+        return updated, True
+
+    return html_str, False
 
 
 def _apply_text_edits_to_html(
@@ -64,29 +145,53 @@ def _apply_text_edits_to_html(
     mail_template_arg: str = "",
     old_text: str = "",
     new_text: str = "",
-) -> str:
-    """Preserve full HTML structure (<table...>) while applying user text edits safely."""
+    edits: Optional[list[dict[str, str]]] = None,
+) -> tuple[str, int, list[str]]:
+    """Preserve full HTML structure (<table...>) while applying one or more text edits safely.
+
+    Returns:
+        Tuple of (updated_html, applied_count, failed_edits).
+    """
     if not base_html:
-        return mail_template_arg or ""
+        return mail_template_arg or "", 0, []
 
     updated_html = base_html
+    applied_count = 0
+    failed_edits: list[str] = []
 
-    # 1. Explicit old_text -> new_text replacement
+    # Collect explicit edit pairs (both legacy old_text/new_text and multi-edit list)
+    edit_pairs: list[tuple[str, str]] = []
     if old_text and old_text.strip() and new_text is not None:
-        if old_text.strip() in updated_html:
-            updated_html = updated_html.replace(old_text.strip(), new_text.strip())
-            return updated_html
+        edit_pairs.append((old_text.strip(), new_text.strip()))
+    if edits:
+        for item in edits:
+            if not isinstance(item, dict):
+                continue
+            o_txt = str(item.get("old_text", "") or "").strip()
+            n_txt = item.get("new_text")
+            if o_txt and n_txt is not None:
+                edit_pairs.append((o_txt, str(n_txt).strip()))
+
+    # 1. Explicit old_text -> new_text replacements
+    if edit_pairs:
+        for o_txt, n_txt in edit_pairs:
+            updated_html, matched = _replace_text_in_html(updated_html, o_txt, n_txt)
+            if matched:
+                applied_count += 1
+            else:
+                failed_edits.append(o_txt)
+        return updated_html, applied_count, failed_edits
 
     # 2. If mail_template_arg is empty or sentinel KEEP_BASE_HTML / KEEP_CURRENT_HTML
     if not mail_template_arg or mail_template_arg.strip() in (
         "KEEP_BASE_HTML",
         "KEEP_CURRENT_HTML",
     ):
-        return updated_html
+        return updated_html, 0, []
 
     # 3. If mail_template_arg is already full HTML containing <table, use it directly
     if "<table" in mail_template_arg.lower():
-        return mail_template_arg
+        return mail_template_arg, 1, []
 
     # 4. If LLM passed modified plain text preview, match changed lines and replace inside base_html
     orig_lines = _extract_readable_text_from_html(base_html).splitlines()
@@ -98,10 +203,14 @@ def _apply_text_edits_to_html(
 
     if len(orig_lines) == len(mod_lines):
         for o_line, m_line in zip(orig_lines, mod_lines):
-            if o_line != m_line and o_line in updated_html:
-                updated_html = updated_html.replace(o_line, m_line)
+            if o_line != m_line:
+                updated_html, matched = _replace_text_in_html(updated_html, o_line, m_line)
+                if matched:
+                    applied_count += 1
+                else:
+                    failed_edits.append(o_line)
 
-    return updated_html
+    return updated_html, applied_count, failed_edits
 
 
 def _get_raw_base_templates(token: str, keyword: str = "") -> list:
@@ -216,6 +325,8 @@ def _fetch_base_email_templates(
                     ex_tpl = existing_org_map[code.lower()]
                     ex_id = ex_tpl.get("id", "")
                     ex_name = ex_tpl.get("name", "")
+                    ex_url = _build_email_template_detail_url(ex_id)
+                    ex_link_line = f"- Liên kết mẫu: {ex_url}\n" if ex_url else ""
                     available_new = [
                         t.get("codeName") or t.get("name", "")
                         for t in templates
@@ -224,9 +335,12 @@ def _fetch_base_email_templates(
                     return (
                         f"⚠️ PHÁT HIỆN MẪU ĐÃ TỒN TẠI TRONG TỔ CHỨC (ĐIỀU KIỆN NGOẠI LỆ):\n"
                         f"- Mẫu email '{code_name}' (mã `{code}`) ĐÃ ĐƯỢC KHỞI TẠO TRƯỚC ĐÓ trong tổ chức với ID={ex_id} (Tiêu đề hiện tại: `{ex_name}`).\n"
+                        f"{ex_link_line}"
                         f"- Theo quy định nghiệp vụ: 'Mẫu email mới khởi tạo không được trùng với mẫu email đã tạo trước đó'.\n\n"
                         f"⚠️ CHỈ DẪN BẮT BUỘC CHO AGENT:\n"
-                        f"Hãy thông báo ngay cho người dùng biết mẫu '{code_name}' đã được khởi tạo trước đó trên hệ thống (ID: {ex_id}), nên không thể khởi tạo trùng mới. Hỏi người dùng xem anh/chị muốn:\n"
+                        f"Hãy thông báo ngay cho người dùng biết mẫu '{code_name}' đã được khởi tạo trước đó trên hệ thống (ID: {ex_id}"
+                        + (f", Liên kết: {ex_url}" if ex_url else "")
+                        + f"), nên không thể khởi tạo trùng mới. Hỏi người dùng xem anh/chị muốn:\n"
                         f"1. Chuyển sang **Chỉnh sửa mẫu email** '{code_name}' (ID: {ex_id}) này, hay\n"
                         f"2. Chọn một mẫu email khác **chưa được khởi tạo** trong tổ chức (bao gồm: {', '.join(available_new)})."
                     )
@@ -350,10 +464,12 @@ def _fetch_org_email_templates(token: str) -> str:
             name = tpl.get("name", "Không có tên")
             tpl_id = tpl.get("id", "")
             code_name = tpl.get("codeName", tpl.get("code", ""))
-            result += f"\n{idx}. Tên mẫu: {code_name} — Tiêu đề: {name} (ID: {tpl_id})\n"
+            detail_url = _build_email_template_detail_url(tpl_id)
+            link_part = f" — Liên kết: {detail_url}" if detail_url else ""
+            result += f"\n{idx}. Tên mẫu: {code_name} — Tiêu đề: {name} (ID: {tpl_id}){link_part}\n"
 
         result += (
-            "\n⚠️ CHỈ DẪN BẮT BUỘC: Hãy in danh sách các mẫu email trên ra câu trả lời và hỏi: "
+            "\n⚠️ CHỈ DẪN BẮT BUỘC: Hãy in danh sách các mẫu email trên ra câu trả lời (kèm mã định danh ID và liên kết mẫu nếu có) và hỏi: "
             "'Anh/chị vui lòng chọn tên mẫu email cần chỉnh sửa.'"
         )
         return result
@@ -424,8 +540,11 @@ def _fetch_org_email_template_detail(token: str, template_id: str) -> str:
 
         readable_preview = _extract_readable_text_from_html(mail_template)
         var_str = _format_variables(variables)
+        detail_url = _build_email_template_detail_url(template_id)
 
-        result = f"📧 Chi tiết mẫu email tùy chỉnh (ID: {template_id})\n"
+        result = f"📧 Chi tiết mẫu email tùy chỉnh (Mã định danh ID: {template_id})\n"
+        if detail_url:
+            result += f"- Liên kết mẫu: {detail_url}\n"
         if code_name:
             result += f"- Tên mẫu gốc: {code_name}\n"
         if code:
@@ -435,8 +554,8 @@ def _fetch_org_email_template_detail(token: str, template_id: str) -> str:
         result += f"- Nội dung hiển thị (tóm tắt văn bản):\n{readable_preview}\n\n"
         result += (
             "⚠️ CHỈ DẪN BẮT BUỘC:\n"
-            "1. Giao diện Web không hiển thị kết quả tool này cho người dùng. Hãy in trực tiếp Tiêu đề, Nội dung hiển thị (tóm tắt văn bản) và Biến khả dụng của mẫu email này ra câu trả lời và hỏi: 'Anh/chị muốn chỉnh sửa thông tin gì?'\n"
-            "2. Khi người dùng yêu cầu sửa Tiêu đề hoặc sửa Nội dung, bạn BẮT BUỘC gọi tool `update_org_email_template` (nếu chỉ sửa tiêu đề thì truyền `mail_template='KEEP_CURRENT_HTML'`; nếu sửa câu chữ trong nội dung thì truyền `old_text` và `new_text`)."
+            "1. Giao diện Web không hiển thị kết quả tool này cho người dùng. Hãy in trực tiếp Mã định danh (ID), Liên kết mẫu (nếu có), Tiêu đề, Nội dung hiển thị (tóm tắt văn bản) và Biến khả dụng của mẫu email này ra câu trả lời và hỏi: 'Anh/chị muốn chỉnh sửa thông tin gì?'\n"
+            "2. Khi người dùng yêu cầu sửa Tiêu đề hoặc sửa Nội dung, bạn BẮT BUỘC gọi tool `update_org_email_template` (nếu chỉ sửa tiêu đề thì truyền `mail_template='KEEP_CURRENT_HTML'`; nếu sửa 1 câu/đoạn trong nội dung thì truyền `old_text` và `new_text`; nếu sửa nhiều đoạn cùng lúc thì truyền `edits=[{\"old_text\": ..., \"new_text\": ...}, ...]`)."
         )
 
         return result
@@ -476,6 +595,7 @@ def _create_org_email_template(
     mail_template: str = "KEEP_BASE_HTML",
     old_text: str = "",
     new_text: str = "",
+    edits: Optional[list[dict[str, str]]] = None,
 ) -> str:
     """POST /service/api/v1/notification/create-org-message"""
     url = os.getenv("URL_CREATE_ORG_EMAIL_TEMPLATE")
@@ -489,6 +609,7 @@ def _create_org_email_template(
             ex_id = org_tpl.get("id", "")
             ex_code_name = org_tpl.get("codeName") or code
             ex_name = org_tpl.get("name", "")
+            ex_url = _build_email_template_detail_url(ex_id)
             logger.warning(
                 "Template code '%s' already exists in org (id=%s, name='%s')",
                 code,
@@ -496,7 +617,9 @@ def _create_org_email_template(
                 ex_name,
             )
             return (
-                f"⚠️ Mẫu email '{ex_code_name}' (mã `{code}`) đã được khởi tạo trước đó trong tổ chức (ID: {ex_id}, Tiêu đề hiện tại: `{ex_name}`).\n"
+                f"⚠️ Mẫu email '{ex_code_name}' (mã `{code}`) đã được khởi tạo trước đó trong tổ chức (ID: {ex_id}, Tiêu đề hiện tại: `{ex_name}`"
+                + (f", Liên kết: {ex_url}" if ex_url else "")
+                + ").\n"
                 f"Theo quy định hệ thống, mẫu email mới khởi tạo không được trùng với mẫu email đã tạo trước đó.\n"
                 f"Hãy thông báo cho người dùng biết mẫu này đã tồn tại và hỏi xem anh/chị muốn chuyển sang Chỉnh sửa mẫu email này (ID: {ex_id}) hay chọn một mẫu email gốc khác chưa được tạo."
             )
@@ -521,12 +644,21 @@ def _create_org_email_template(
 
     if matched_base:
         base_html = matched_base.get("mailTemplate", "")
-        final_html = _apply_text_edits_to_html(
+        final_html, _, failed_edits = _apply_text_edits_to_html(
             base_html=base_html,
             mail_template_arg=mail_template,
             old_text=old_text,
             new_text=new_text,
+            edits=edits,
         )
+        if failed_edits:
+            readable_cur = _extract_readable_text_from_html(base_html)
+            return (
+                "⚠️ Không tìm thấy đoạn văn bản cần sửa trong nội dung mẫu gốc nên CHƯA tạo mẫu:\n"
+                f"- Đoạn không khớp: {', '.join(repr(x) for x in failed_edits)}\n"
+                f"- Nội dung mẫu gốc hiện tại:\n{readable_cur}\n\n"
+                "Hãy đối chiếu lại đúng câu chữ hiện có trong nội dung mẫu rồi gọi lại `create_org_email_template`."
+            )
         body["mailTemplate"] = final_html
         body["messageId"] = matched_base.get("id")
         body["codeName"] = matched_base.get("codeName")
@@ -564,20 +696,32 @@ def _create_org_email_template(
 
             new_id = ""
             if isinstance(result_data, dict):
-                new_id = result_data.get(
-                    "id",
-                    result_data.get("data", {}).get("id", "")
-                    if isinstance(result_data.get("data"), dict)
-                    else "",
-                )
+                if result_data.get("id") is not None:
+                    new_id = str(result_data.get("id"))
+                elif isinstance(result_data.get("data"), dict) and result_data["data"].get("id") is not None:
+                    new_id = str(result_data["data"].get("id"))
+                elif isinstance(result_data.get("entity"), dict) and result_data["entity"].get("id") is not None:
+                    new_id = str(result_data["entity"].get("id"))
 
-            return (
+            # Fallback: nếu API tạo mới không trả ID trong response body, tự tra lại từ list-org-message theo code
+            if not new_id:
+                target_code = str(body.get("code", code)).strip().lower()
+                for refreshed_tpl in _get_raw_org_templates(token):
+                    if str(refreshed_tpl.get("code", "")).strip().lower() == target_code:
+                        if refreshed_tpl.get("id") is not None:
+                            new_id = str(refreshed_tpl.get("id"))
+                        break
+
+            out = (
                 f"✅ Đã tạo mẫu email thành công!\n"
                 f"- Tên mẫu: {body.get('codeName', code)}\n"
                 f"- Tiêu đề: {name}\n"
                 f"- Mã mẫu gốc: {body.get('code')}\n"
-                + (f"- ID mẫu mới: {new_id}\n" if new_id else "")
+                f"{_format_template_identity_lines(new_id)}"
+                "\n⚠️ CHỈ DẪN BẮT BUỘC: Khi trả lời người dùng, hãy báo đã tạo mẫu email thành công "
+                "kèm đầy đủ Mã định danh (ID) và Liên kết mẫu (nếu có) để người dùng bấm xem chi tiết."
             )
+            return out
 
         if resp.status_code == 409:
             return (
@@ -601,6 +745,7 @@ def create_org_email_template(
     mail_template: str = "KEEP_BASE_HTML",
     old_text: Optional[str] = "",
     new_text: Optional[str] = "",
+    edits: Optional[list[dict[str, str]]] = None,
 ) -> str:
     """Lưu/Tạo mẫu email tùy chỉnh mới cho tổ chức dựa trên một mẫu gốc.
 
@@ -611,14 +756,15 @@ def create_org_email_template(
       2. Đã hỏi người dùng xác nhận/chỉnh sửa Tiêu đề (`name`).
       3. Đã hiển thị nội dung mẫu + biến khả dụng và người dùng đã xác nhận/chỉnh sửa Nội dung.
     - Khi người dùng xác nhận không sửa nội dung (trả lời 'Không'), truyền `mail_template='KEEP_BASE_HTML'` để hệ thống giữ nguyên HTML gốc.
-    - Khi người dùng muốn sửa một câu/đoạn văn bản trong nội dung, truyền `old_text` (câu cũ) và `new_text` (câu mới) để hệ thống thay thế chính xác vào khung HTML gốc mà không làm mất định dạng bảng/nút bấm.
+    - Khi người dùng muốn sửa 1 câu/đoạn trong nội dung, truyền `old_text` và `new_text`; nếu sửa nhiều đoạn cùng lúc, truyền danh sách `edits=[{"old_text": ..., "new_text": ...}, ...]`.
 
     Args:
         code: Mã `code` của mẫu email gốc (ví dụ: 'contract_transfer_config').
         name: Tiêu đề email mới đã được người dùng xác nhận (giữ nguyên các biến dạng #VAR# nếu có).
         mail_template: Truyền 'KEEP_BASE_HTML' nếu giữ nguyên nội dung gốc, hoặc truyền nội dung mới.
-        old_text: Đoạn văn bản gốc cần thay thế trong nội dung email (nếu người dùng yêu cầu sửa nội dung).
-        new_text: Đoạn văn bản mới thay thế cho `old_text` (nếu người dùng yêu cầu sửa nội dung).
+        old_text: Đoạn văn bản gốc cần thay thế trong nội dung email (nếu sửa 1 đoạn).
+        new_text: Đoạn văn bản mới thay thế cho `old_text` (nếu sửa 1 đoạn).
+        edits: Danh sách các cặp `{"old_text": "...", "new_text": "..."}` khi người dùng muốn sửa nhiều đoạn cùng lúc.
     """
     token = runtime.config.get("configurable", {}).get("token_authorization")
     if not token:
@@ -636,6 +782,7 @@ def create_org_email_template(
         mail_template.strip(),
         old_text=(old_text or "").strip(),
         new_text=(new_text or "").strip(),
+        edits=edits,
     )
 
 
@@ -650,6 +797,7 @@ def _update_org_email_template(
     mail_template: str = "KEEP_CURRENT_HTML",
     old_text: str = "",
     new_text: str = "",
+    edits: Optional[list[dict[str, str]]] = None,
 ) -> str:
     """PUT /service/api/v1/notification/update-org-message/{id}"""
     base_url = os.getenv("URL_UPDATE_ORG_EMAIL_TEMPLATE")
@@ -690,18 +838,27 @@ def _update_org_email_template(
                 base_html = b_tpl.get("mailTemplate", "")
                 if base_html:
                     # Nếu current_html là văn bản thuần đã sửa trước đó, áp dụng các dòng sửa của current_html lên base_html
-                    current_html = _apply_text_edits_to_html(
+                    current_html, _, _ = _apply_text_edits_to_html(
                         base_html=base_html,
                         mail_template_arg=current_html,
                     )
                 break
 
-    final_html = _apply_text_edits_to_html(
+    final_html, _, failed_edits = _apply_text_edits_to_html(
         base_html=current_html,
         mail_template_arg=mail_template,
         old_text=old_text,
         new_text=new_text,
+        edits=edits,
     )
+    if failed_edits:
+        readable_cur = _extract_readable_text_from_html(current_html)
+        return (
+            f"⚠️ Không tìm thấy đoạn văn bản cần sửa trong mẫu email (ID: {template_id}) nên CHƯA lưu thay đổi:\n"
+            f"- Đoạn không khớp: {', '.join(repr(x) for x in failed_edits)}\n"
+            f"- Nội dung hiện tại của mẫu:\n{readable_cur}\n\n"
+            "Hãy đối chiếu lại đúng câu chữ hiện có trong nội dung mẫu rồi gọi lại `update_org_email_template`."
+        )
 
     body = dict(existing_tpl) if existing_tpl else {}
     body["name"] = name
@@ -726,9 +883,11 @@ def _update_org_email_template(
             readable_after = _extract_readable_text_from_html(final_html)
             return (
                 f"✅ Đã cập nhật mẫu email thành công!\n"
-                f"- ID: {template_id}\n"
+                f"{_format_template_identity_lines(template_id)}"
                 f"- Tiêu đề mới: {name}\n"
-                f"- Nội dung sau khi cập nhật:\n{readable_after}\n"
+                f"- Nội dung sau khi cập nhật:\n{readable_after}\n\n"
+                "⚠️ CHỈ DẪN BẮT BUỘC: Khi trả lời người dùng, hãy báo đã cập nhật mẫu email thành công "
+                "kèm đầy đủ Mã định danh (ID) và Liên kết mẫu (nếu có) để người dùng bấm xem chi tiết."
             )
 
         if resp.status_code == 404:
@@ -750,6 +909,7 @@ def update_org_email_template(
     mail_template: str = "KEEP_CURRENT_HTML",
     old_text: Optional[str] = "",
     new_text: Optional[str] = "",
+    edits: Optional[list[dict[str, str]]] = None,
 ) -> str:
     """Cập nhật mẫu email tùy chỉnh đã có của tổ chức.
 
@@ -758,14 +918,16 @@ def update_org_email_template(
 
     QUY TẮC BẢO TOÀN ĐỊNH DẠNG HTML:
     - Nếu người dùng CHỈ sửa tiêu đề: truyền `name` là tiêu đề mới và đặt `mail_template='KEEP_CURRENT_HTML'`.
-    - Nếu người dùng sửa một câu/đoạn chữ trong nội dung: truyền `old_text` (câu cũ cần sửa) và `new_text` (câu mới) để hệ thống thay thế trực tiếp vào trong mã HTML gốc mà không làm mất bảng biểu hay nút bấm.
+    - Nếu người dùng sửa 1 câu/đoạn chữ trong nội dung: truyền `old_text` (câu cũ cần sửa) và `new_text` (câu mới).
+    - Nếu người dùng sửa nhiều đoạn cùng lúc: truyền `edits=[{"old_text": ..., "new_text": ...}, ...]`.
 
     Args:
         template_id: ID của mẫu email cần cập nhật (ví dụ: '52').
         name: Tiêu đề email (nếu không đổi tiêu đề thì truyền lại tiêu đề hiện tại của mẫu).
         mail_template: Đặt 'KEEP_CURRENT_HTML' để giữ nguyên cấu trúc HTML hiện tại, hoặc truyền nội dung mới.
-        old_text: Câu/đoạn văn bản cũ trong nội dung cần thay thế (tùy chọn).
-        new_text: Câu/đoạn văn bản mới dùng để thay thế cho `old_text` (tùy chọn).
+        old_text: Câu/đoạn văn bản cũ trong nội dung cần thay thế (nếu sửa 1 đoạn).
+        new_text: Câu/đoạn văn bản mới dùng để thay thế cho `old_text` (nếu sửa 1 đoạn).
+        edits: Danh sách các cặp `{"old_text": "...", "new_text": "..."}` khi người dùng sửa nhiều đoạn cùng lúc.
     """
     token = runtime.config.get("configurable", {}).get("token_authorization")
     if not token:
@@ -783,4 +945,5 @@ def update_org_email_template(
         mail_template.strip(),
         old_text=(old_text or "").strip(),
         new_text=(new_text or "").strip(),
+        edits=edits,
     )

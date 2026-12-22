@@ -20,6 +20,7 @@ from .email_template_tool import (
 )
 from .customer_search_tool import search_customers
 from .docx_signer_extraction_tool import extract_signer_info_from_docx
+from .excel_export_tool import export_statistical_report_excel
 
 
 __all__ = [
@@ -41,4 +42,5 @@ __all__ = [
     "update_org_email_template",
     "search_customers",
     "extract_signer_info_from_docx",
+    "export_statistical_report_excel",
 ]
