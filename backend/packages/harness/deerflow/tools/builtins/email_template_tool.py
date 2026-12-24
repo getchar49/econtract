@@ -44,16 +44,87 @@ def _build_email_template_detail_url(template_id: object) -> str:
     return f"{pattern.rstrip('/')}/{tid}"
 
 
+def _format_template_markdown_link(
+    template_id: object, label: str = "Xem chi tiết mẫu email"
+) -> str:
+    """Format template detail URL as a Markdown link so chat UIs render it clickable."""
+    detail_url = _build_email_template_detail_url(template_id)
+    if not detail_url:
+        return ""
+    return f"[{label}]({detail_url})"
+
+
 def _format_template_identity_lines(template_id: object) -> str:
-    """Return standardized ID + detail link lines for org email template responses."""
+    """Return standardized ID + Markdown detail link lines for org email template responses."""
     tid = str(template_id).strip() if template_id is not None else ""
     if not tid:
         return ""
-    detail_url = _build_email_template_detail_url(tid)
+    md_link = _format_template_markdown_link(tid)
     lines = f"- Mã định danh (ID): {tid}\n"
-    if detail_url:
-        lines += f"- Liên kết mẫu: {detail_url}\n"
+    if md_link:
+        lines += f"- Liên kết mẫu: {md_link}\n"
     return lines
+
+
+def _format_post_action_guidance(template_id: object, action_label: str) -> str:
+    """Build post-create/update guidance that only mentions clickable links when a URL exists."""
+    if _build_email_template_detail_url(template_id):
+        return (
+            f"⚠️ CHỈ DẪN BẮT BUỘC: Khi trả lời người dùng, hãy báo đã {action_label} mẫu email thành công "
+            "kèm đầy đủ Mã định danh (ID) và Liên kết mẫu để người dùng bấm xem chi tiết."
+        )
+    return (
+        f"⚠️ CHỈ DẪN BẮT BUỘC: Khi trả lời người dùng, hãy báo đã {action_label} mẫu email thành công "
+        "kèm Mã định danh (ID). Hiện chưa có Liên kết mẫu nên CHỈ hiển thị ID dạng văn bản, "
+        "TUYỆT ĐỐI không viết 'bấm vào ID' hay 'bấm vào liên kết'."
+    )
+
+
+def _resolve_org_template_from_base(
+    token: str,
+    current_html: str,
+    code: str = "",
+    message_id: object = None,
+    variables=None,
+    code_name: str = "",
+) -> tuple[str, object, str]:
+    """Ensure org template HTML preserves base <table> layout and missing metadata consistently.
+
+    Shared by both `get_org_email_template_detail` and `update_org_email_template` so the
+    content displayed to the user always matches the HTML that subsequent edits operate on.
+    """
+    resolved_html = current_html or ""
+    resolved_vars = variables
+    resolved_code_name = code_name or ""
+
+    needs_html_recovery = "<table" not in resolved_html.lower()
+    needs_metadata = not resolved_vars or not resolved_code_name
+    if not (needs_html_recovery or needs_metadata):
+        return resolved_html, resolved_vars, resolved_code_name
+
+    target_code = str(code or "").strip().lower()
+    for b_tpl in _get_raw_base_templates(token):
+        b_code = str(b_tpl.get("code", "")).strip().lower()
+        if (target_code and b_code == target_code) or (
+            message_id is not None and b_tpl.get("id") == message_id
+        ):
+            if not resolved_vars:
+                resolved_vars = b_tpl.get("templateVariables", {})
+            if not resolved_code_name:
+                resolved_code_name = b_tpl.get("codeName", "")
+            if needs_html_recovery:
+                base_html = b_tpl.get("mailTemplate", "") or ""
+                if base_html:
+                    if resolved_html.strip():
+                        resolved_html, _, _ = _apply_text_edits_to_html(
+                            base_html=base_html,
+                            mail_template_arg=resolved_html,
+                        )
+                    else:
+                        resolved_html = base_html
+            break
+
+    return resolved_html, resolved_vars, resolved_code_name
 
 
 def _headers(token: str) -> dict:
@@ -325,8 +396,8 @@ def _fetch_base_email_templates(
                     ex_tpl = existing_org_map[code.lower()]
                     ex_id = ex_tpl.get("id", "")
                     ex_name = ex_tpl.get("name", "")
-                    ex_url = _build_email_template_detail_url(ex_id)
-                    ex_link_line = f"- Liên kết mẫu: {ex_url}\n" if ex_url else ""
+                    ex_link = _format_template_markdown_link(ex_id)
+                    ex_link_line = f"- Liên kết mẫu: {ex_link}\n" if ex_link else ""
                     available_new = [
                         t.get("codeName") or t.get("name", "")
                         for t in templates
@@ -339,7 +410,7 @@ def _fetch_base_email_templates(
                         f"- Theo quy định nghiệp vụ: 'Mẫu email mới khởi tạo không được trùng với mẫu email đã tạo trước đó'.\n\n"
                         f"⚠️ CHỈ DẪN BẮT BUỘC CHO AGENT:\n"
                         f"Hãy thông báo ngay cho người dùng biết mẫu '{code_name}' đã được khởi tạo trước đó trên hệ thống (ID: {ex_id}"
-                        + (f", Liên kết: {ex_url}" if ex_url else "")
+                        + (f", Liên kết: {ex_link}" if ex_link else "")
                         + f"), nên không thể khởi tạo trùng mới. Hỏi người dùng xem anh/chị muốn:\n"
                         f"1. Chuyển sang **Chỉnh sửa mẫu email** '{code_name}' (ID: {ex_id}) này, hay\n"
                         f"2. Chọn một mẫu email khác **chưa được khởi tạo** trong tổ chức (bao gồm: {', '.join(available_new)})."
@@ -464,8 +535,8 @@ def _fetch_org_email_templates(token: str) -> str:
             name = tpl.get("name", "Không có tên")
             tpl_id = tpl.get("id", "")
             code_name = tpl.get("codeName", tpl.get("code", ""))
-            detail_url = _build_email_template_detail_url(tpl_id)
-            link_part = f" — Liên kết: {detail_url}" if detail_url else ""
+            md_link = _format_template_markdown_link(tpl_id, label="Xem mẫu")
+            link_part = f" — {md_link}" if md_link else ""
             result += f"\n{idx}. Tên mẫu: {code_name} — Tiêu đề: {name} (ID: {tpl_id}){link_part}\n"
 
         result += (
@@ -525,36 +596,33 @@ def _fetch_org_email_template_detail(token: str, template_id: str) -> str:
         code_name = tpl.get("codeName", "")
         variables = tpl.get("templateVariables", tpl.get("available_variables", {}))
 
-        # Nếu org-message/{id} không trả về templateVariables hoặc mailTemplate bị mất HTML, đối chiếu từ mẫu gốc
-        if not variables or "<table" not in mail_template.lower():
-            base_templates = _get_raw_base_templates(token)
-            for b_tpl in base_templates:
-                if str(b_tpl.get("code", "")).strip().lower() == str(code).strip().lower():
-                    if not variables:
-                        variables = b_tpl.get("templateVariables", {})
-                    if not mail_template:
-                        mail_template = b_tpl.get("mailTemplate", "")
-                    if not code_name:
-                        code_name = b_tpl.get("codeName", "")
-                    break
+        # Đồng bộ khung HTML (<table>) và metadata từ mẫu gốc nếu mẫu tổ chức bị thiếu hoặc mất HTML
+        mail_template, variables, code_name = _resolve_org_template_from_base(
+            token=token,
+            current_html=mail_template,
+            code=code,
+            message_id=tpl.get("messageId"),
+            variables=variables,
+            code_name=code_name,
+        )
 
         readable_preview = _extract_readable_text_from_html(mail_template)
         var_str = _format_variables(variables)
-        detail_url = _build_email_template_detail_url(template_id)
+        md_link = _format_template_markdown_link(template_id)
 
         result = f"📧 Chi tiết mẫu email tùy chỉnh (Mã định danh ID: {template_id})\n"
-        if detail_url:
-            result += f"- Liên kết mẫu: {detail_url}\n"
+        if md_link:
+            result += f"- Liên kết mẫu: {md_link}\n"
         if code_name:
             result += f"- Tên mẫu gốc: {code_name}\n"
         if code:
             result += f"- Mã mẫu gốc (code): {code}\n"
         result += f"- Tiêu đề hiện tại (name): {name}\n"
         result += f"- Biến khả dụng: {var_str}\n"
-        result += f"- Nội dung hiển thị (tóm tắt văn bản):\n{readable_preview}\n\n"
+        result += f"- Nội dung hiện tại (toàn văn):\n{readable_preview}\n\n"
         result += (
             "⚠️ CHỈ DẪN BẮT BUỘC:\n"
-            "1. Giao diện Web không hiển thị kết quả tool này cho người dùng. Hãy in trực tiếp Mã định danh (ID), Liên kết mẫu (nếu có), Tiêu đề, Nội dung hiển thị (tóm tắt văn bản) và Biến khả dụng của mẫu email này ra câu trả lời và hỏi: 'Anh/chị muốn chỉnh sửa thông tin gì?'\n"
+            "1. Giao diện Web không hiển thị kết quả tool này cho người dùng. Hãy in trực tiếp Mã định danh (ID), Liên kết mẫu (chỉ khi tool có trả về URL), Tiêu đề, TOÀN BỘ Nội dung hiện tại (nguyên văn, KHÔNG tự tóm tắt hay rút gọn) và Biến khả dụng của mẫu email này ra câu trả lời và hỏi: 'Anh/chị muốn chỉnh sửa thông tin gì?'\n"
             "2. Khi người dùng yêu cầu sửa Tiêu đề hoặc sửa Nội dung, bạn BẮT BUỘC gọi tool `update_org_email_template` (nếu chỉ sửa tiêu đề thì truyền `mail_template='KEEP_CURRENT_HTML'`; nếu sửa 1 câu/đoạn trong nội dung thì truyền `old_text` và `new_text`; nếu sửa nhiều đoạn cùng lúc thì truyền `edits=[{\"old_text\": ..., \"new_text\": ...}, ...]`)."
         )
 
@@ -609,7 +677,7 @@ def _create_org_email_template(
             ex_id = org_tpl.get("id", "")
             ex_code_name = org_tpl.get("codeName") or code
             ex_name = org_tpl.get("name", "")
-            ex_url = _build_email_template_detail_url(ex_id)
+            ex_link = _format_template_markdown_link(ex_id)
             logger.warning(
                 "Template code '%s' already exists in org (id=%s, name='%s')",
                 code,
@@ -618,7 +686,7 @@ def _create_org_email_template(
             )
             return (
                 f"⚠️ Mẫu email '{ex_code_name}' (mã `{code}`) đã được khởi tạo trước đó trong tổ chức (ID: {ex_id}, Tiêu đề hiện tại: `{ex_name}`"
-                + (f", Liên kết: {ex_url}" if ex_url else "")
+                + (f", Liên kết: {ex_link}" if ex_link else "")
                 + ").\n"
                 f"Theo quy định hệ thống, mẫu email mới khởi tạo không được trùng với mẫu email đã tạo trước đó.\n"
                 f"Hãy thông báo cho người dùng biết mẫu này đã tồn tại và hỏi xem anh/chị muốn chuyển sang Chỉnh sửa mẫu email này (ID: {ex_id}) hay chọn một mẫu email gốc khác chưa được tạo."
@@ -718,8 +786,7 @@ def _create_org_email_template(
                 f"- Tiêu đề: {name}\n"
                 f"- Mã mẫu gốc: {body.get('code')}\n"
                 f"{_format_template_identity_lines(new_id)}"
-                "\n⚠️ CHỈ DẪN BẮT BUỘC: Khi trả lời người dùng, hãy báo đã tạo mẫu email thành công "
-                "kèm đầy đủ Mã định danh (ID) và Liên kết mẫu (nếu có) để người dùng bấm xem chi tiết."
+                f"\n{_format_post_action_guidance(new_id, 'tạo')}"
             )
             return out
 
@@ -827,22 +894,13 @@ def _update_org_email_template(
     current_html = existing_tpl.get("mailTemplate", "") or ""
     code = existing_tpl.get("code", "")
 
-    # Nếu current_html bị rỗng hoặc trước đó lỡ bị ghi đè mất thẻ <table, tự động khôi phục khung HTML từ mẫu gốc hệ thống
-    if "<table" not in current_html.lower():
-        base_templates = _get_raw_base_templates(token)
-        for b_tpl in base_templates:
-            if (
-                str(b_tpl.get("code", "")).strip().lower() == str(code).strip().lower()
-                or b_tpl.get("id") == existing_tpl.get("messageId")
-            ):
-                base_html = b_tpl.get("mailTemplate", "")
-                if base_html:
-                    # Nếu current_html là văn bản thuần đã sửa trước đó, áp dụng các dòng sửa của current_html lên base_html
-                    current_html, _, _ = _apply_text_edits_to_html(
-                        base_html=base_html,
-                        mail_template_arg=current_html,
-                    )
-                break
+    # Đồng bộ khung HTML (<table>) từ mẫu gốc giống hệt get_org_email_template_detail
+    current_html, _, _ = _resolve_org_template_from_base(
+        token=token,
+        current_html=current_html,
+        code=code,
+        message_id=existing_tpl.get("messageId"),
+    )
 
     final_html, _, failed_edits = _apply_text_edits_to_html(
         base_html=current_html,
@@ -886,8 +944,7 @@ def _update_org_email_template(
                 f"{_format_template_identity_lines(template_id)}"
                 f"- Tiêu đề mới: {name}\n"
                 f"- Nội dung sau khi cập nhật:\n{readable_after}\n\n"
-                "⚠️ CHỈ DẪN BẮT BUỘC: Khi trả lời người dùng, hãy báo đã cập nhật mẫu email thành công "
-                "kèm đầy đủ Mã định danh (ID) và Liên kết mẫu (nếu có) để người dùng bấm xem chi tiết."
+                f"{_format_post_action_guidance(template_id, 'cập nhật')}"
             )
 
         if resp.status_code == 404:

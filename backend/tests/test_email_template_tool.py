@@ -293,12 +293,57 @@ class TestEmailTemplateTool(unittest.TestCase):
         with patch.dict(os.environ, env), patch.object(ett.requests, "get", return_value=list_resp):
             list_out = ett._fetch_org_email_templates("tok")
         self.assertIn("(ID: 108)", list_out)
-        self.assertIn("https://econtractdev.mobifone.ai/main/email-template/detail/108", list_out)
+        self.assertIn("[Xem mẫu](https://econtractdev.mobifone.ai/main/email-template/detail/108)", list_out)
 
         with patch.dict(os.environ, env), patch.object(ett.requests, "get", return_value=detail_resp):
             detail_out = ett._fetch_org_email_template_detail("tok", "108")
         self.assertIn("Mã định danh ID: 108", detail_out)
-        self.assertIn("https://econtractdev.mobifone.ai/main/email-template/detail/108", detail_out)
+        self.assertIn("[Xem chi tiết mẫu email](https://econtractdev.mobifone.ai/main/email-template/detail/108)", detail_out)
+
+    def test_detail_recovers_base_table_html_consistently_with_update(self):
+        env = {
+            "URL_ORG_EMAIL_TEMPLATE_DETAIL": "http://mock/org-message",
+            "URL_GET_BASE_EMAIL_TEMPLATES": "http://mock/get-template-email",
+        }
+        broken_plain_org = {
+            "id": 116,
+            "code": "contract_expire_config",
+            "messageId": 45,
+            "name": "[TEST] Expired",
+            "mailTemplate": "Xin chào bạn/Dear:\nBA Mã hợp đồng: #CONTRACTUID#",
+        }
+        base_tpl = {
+            "id": 45,
+            "code": "contract_expire_config",
+            "codeName": "Thông báo hợp đồng đã quá hạn",
+            "mailTemplate": SAMPLE_HTML,
+            "templateVariables": {"CONTRACTNAME": "Tên HĐ"},
+        }
+
+        def fake_get(url, **_kwargs):
+            if "org-message" in url:
+                return _mock_response(200, broken_plain_org)
+            return _mock_response(200, [base_tpl])
+
+        with patch.dict(os.environ, env), patch.object(ett.requests, "get", side_effect=fake_get):
+            detail_out = ett._fetch_org_email_template_detail("tok", "116")
+
+        self.assertIn("Hệ thống eContract thông báo hợp đồng", detail_out)
+        self.assertNotIn("BA Mã hợp đồng", detail_out)
+
+    def test_post_action_guidance_suppresses_click_instruction_without_url(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("URL_EMAIL_TEMPLATE_WEB_DETAIL", None)
+            no_url_msg = ett._format_post_action_guidance("116", "cập nhật")
+            self.assertIn("TUYỆT ĐỐI không viết 'bấm vào ID'", no_url_msg)
+            self.assertNotIn("để người dùng bấm xem chi tiết", no_url_msg)
+
+        with patch.dict(
+            os.environ,
+            {"URL_EMAIL_TEMPLATE_WEB_DETAIL": "https://econtractdev.mobifone.ai/email/{id}"},
+        ):
+            with_url_msg = ett._format_post_action_guidance("116", "cập nhật")
+            self.assertIn("để người dùng bấm xem chi tiết", with_url_msg)
 
 
 if __name__ == "__main__":
