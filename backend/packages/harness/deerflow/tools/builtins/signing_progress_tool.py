@@ -24,6 +24,10 @@ from langchain.tools import ToolRuntime, tool
 from langgraph.typing import ContextT
 
 from deerflow.agents.thread_state import ThreadState
+from deerflow.tools.builtins.econtract_urls import (
+    resolve_econtract_api_url,
+    resolve_econtract_web_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -87,19 +91,6 @@ PARTICIPANT_TYPE_MAPPING = {
     2: "Đối tác / Khách hàng / Bên tham gia",
     3: "Cá nhân / Bên tham gia",
 }
-
-
-def _ensure_service_prefix(url: Optional[str]) -> str:
-    """Ensure econtractdev URL always includes /service/api/ prefix."""
-    if not url:
-        return ""
-    url = url.strip().rstrip("/")
-    if "econtractdev.mobifone.ai/api/" in url:
-        url = url.replace(
-            "econtractdev.mobifone.ai/api/",
-            "econtractdev.mobifone.ai/service/api/",
-        )
-    return url
 
 
 def _resolve_role(raw_role) -> str:
@@ -172,7 +163,7 @@ def _resolve_contract_id_from_uid_or_keyword(
     }
 
     # 1. Search in Created contracts (URL_GET_CONTRACT_CREATED)
-    created_url = _ensure_service_prefix(os.getenv("URL_GET_CONTRACT_CREATED"))
+    created_url = resolve_econtract_api_url("URL_GET_CONTRACT_CREATED")
     if created_url:
         try:
             resp = requests.get(
@@ -208,7 +199,7 @@ def _resolve_contract_id_from_uid_or_keyword(
             logger.warning("Created contract lookup for '%s' failed: %s", clean_id, e)
 
     # 2. Search in Received contracts (URL_GET_CONTRACT_RECIEVED)
-    received_url = _ensure_service_prefix(os.getenv("URL_GET_CONTRACT_RECIEVED"))
+    received_url = resolve_econtract_api_url("URL_GET_CONTRACT_RECIEVED")
     if received_url:
         try:
             resp = requests.get(
@@ -369,10 +360,9 @@ def process_signing_progress_data(
     if history_recipients:
         result += f"\n(Ghi chú: Có {len(history_recipients)} bản ghi lịch sử chuyển xử lý trước đó không tính vào bước active hiện tại.)\n"
 
-    result += (
-        f"\n- Link chi tiết: "
-        f"https://econtractdev.mobifone.ai/main/form-contract/detail/{contract_id}\n"
-    )
+    detail_url = resolve_econtract_web_url(f"/main/form-contract/detail/{contract_id}")
+    if detail_url:
+        result += f"\n- Link chi tiết: {detail_url}\n"
     return result
 
 
@@ -382,7 +372,7 @@ def get_signing_progress(
     org_id: Optional[str] = None,
 ) -> str:
     """Call the bpmn-flow API and return a formatted progress summary."""
-    base_url = _ensure_service_prefix(os.getenv("URL_GET_SIGNING_PROGRESS"))
+    base_url = resolve_econtract_api_url("URL_GET_SIGNING_PROGRESS")
 
     if not base_url:
         return "Lỗi: Không tìm thấy URL API tiến độ ký trong biến môi trường (URL_GET_SIGNING_PROGRESS)."

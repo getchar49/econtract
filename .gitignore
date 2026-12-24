@@ -55,3 +55,6 @@ web/
 backend/Dockerfile.langgraph
 config.yaml.bak
 AI Agentic - eContract Integration APIs.postman_collection.json
+.agent_context.md
+.env.example
+econtract_email_template_debug_context.md

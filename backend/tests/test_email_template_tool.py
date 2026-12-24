@@ -74,6 +74,10 @@ def _ensure_stub_deps() -> None:
         except ImportError:
             df_pkg = sys.modules.setdefault("deerflow", types.ModuleType("deerflow"))
             df_pkg.__path__ = [str(HARNESS_DIR / "deerflow")]
+            df_tools = sys.modules.setdefault("deerflow.tools", types.ModuleType("deerflow.tools"))
+            df_tools.__path__ = [str(HARNESS_DIR / "deerflow" / "tools")]
+            df_builtins = sys.modules.setdefault("deerflow.tools.builtins", types.ModuleType("deerflow.tools.builtins"))
+            df_builtins.__path__ = [str(HARNESS_DIR / "deerflow" / "tools" / "builtins")]
             df_agents = types.ModuleType("deerflow.agents")
             df_ts = types.ModuleType("deerflow.agents.thread_state")
             df_ts.ThreadState = dict

@@ -8,6 +8,7 @@ from langchain.tools import ToolRuntime, tool
 from langgraph.typing import ContextT
 
 from deerflow.agents.thread_state import ThreadState
+from deerflow.tools.builtins.econtract_urls import resolve_econtract_api_url
 
 logger = logging.getLogger(__name__)
 
@@ -68,17 +69,11 @@ def fetch_contract_status_report_rows(
     if not token_authorization:
         return [], "Lỗi: Không tìm thấy token xác thực."
 
-    api_endpoint = os.getenv("URL_CONTRACT_STATUS_REPORT")
+    api_endpoint = resolve_econtract_api_url("URL_CONTRACT_STATUS_REPORT")
     if not api_endpoint:
         return [], "Lỗi: Không tìm thấy URL API báo cáo trạng thái hợp đồng trong biến môi trường."
 
-    if "econtractdev.mobifone.ai/api/" in api_endpoint:
-        api_endpoint = api_endpoint.replace(
-            "econtractdev.mobifone.ai/api/",
-            "econtractdev.mobifone.ai/service/api/",
-        )
-
-    url = f"{api_endpoint.rstrip('/')}/{org_id}"
+    url = f"{api_endpoint}/{org_id}"
     headers = {
         "Authorization": f"Bearer {token_authorization}",
         "Content-Type": "application/json",

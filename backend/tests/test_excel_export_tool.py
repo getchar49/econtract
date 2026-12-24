@@ -91,6 +91,7 @@ def _load_builtin(name: str):
     return mod
 
 
+_load_builtin("econtract_urls")
 csr = _load_builtin("contract_status_report_tool")
 sci = _load_builtin("search_contract_information_tool")
 _load_builtin("excel_export_service")

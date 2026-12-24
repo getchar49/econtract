@@ -14,6 +14,20 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 HARNESS_DIR = Path(__file__).resolve().parents[1] / "packages" / "harness"
+_df_pkg = sys.modules.setdefault("deerflow", types.ModuleType("deerflow"))
+_df_pkg.__path__ = [str(HARNESS_DIR / "deerflow")]
+_df_tools = sys.modules.setdefault("deerflow.tools", types.ModuleType("deerflow.tools"))
+_df_tools.__path__ = [str(HARNESS_DIR / "deerflow" / "tools")]
+_df_builtins = sys.modules.setdefault("deerflow.tools.builtins", types.ModuleType("deerflow.tools.builtins"))
+_df_builtins.__path__ = [str(HARNESS_DIR / "deerflow" / "tools" / "builtins")]
+_URL_SPEC = importlib.util.spec_from_file_location(
+    "deerflow.tools.builtins.econtract_urls",
+    HARNESS_DIR / "deerflow" / "tools" / "builtins" / "econtract_urls.py",
+)
+_url_mod = importlib.util.module_from_spec(_URL_SPEC)
+sys.modules["deerflow.tools.builtins.econtract_urls"] = _url_mod
+_URL_SPEC.loader.exec_module(_url_mod)
+
 _MODULE_PATH = HARNESS_DIR / "deerflow" / "tools" / "builtins" / "excel_export_service.py"
 _SPEC = importlib.util.spec_from_file_location("excel_export_service", _MODULE_PATH)
 ees = importlib.util.module_from_spec(_SPEC)

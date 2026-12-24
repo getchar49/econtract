@@ -23,6 +23,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from deerflow.tools.builtins.econtract_urls import (
+    resolve_econtract_api_url,
+    resolve_econtract_web_url,
+)
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_TTL_SECONDS = 3600  # 1 hour
@@ -337,7 +342,7 @@ def handoff_excel_file(
       3. Fallback (local/offline dev): Save temporarily to `output_dir` and return local path metadata.
     """
     effective_ttl = ttl_seconds if ttl_seconds is not None else int(os.getenv("EXCEL_EXPORT_TTL_SECONDS", str(DEFAULT_TTL_SECONDS)))
-    upload_url = (os.getenv("URL_ECONTRACT_UPLOAD_EXCEL") or "").strip()
+    upload_url = resolve_econtract_api_url("URL_ECONTRACT_UPLOAD_EXCEL")
 
     if upload_url:
         import requests
@@ -379,7 +384,7 @@ def handoff_excel_file(
         ttl_seconds=effective_ttl,
     )
 
-    proxy_pattern = (os.getenv("URL_ECONTRACT_EXCEL_PROXY_PATTERN") or "").strip()
+    proxy_pattern = resolve_econtract_web_url(os.getenv("URL_ECONTRACT_EXCEL_PROXY_PATTERN") or "")
     if proxy_pattern:
         download_url = proxy_pattern.format(
             bot_id=bot_id,

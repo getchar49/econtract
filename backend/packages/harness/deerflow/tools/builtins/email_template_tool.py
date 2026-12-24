@@ -21,6 +21,10 @@ from langchain.tools import ToolRuntime, tool
 from langgraph.typing import ContextT
 
 from deerflow.agents.thread_state import ThreadState
+from deerflow.tools.builtins.econtract_urls import (
+    resolve_econtract_api_url,
+    resolve_econtract_web_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +40,7 @@ def _build_email_template_detail_url(template_id: object) -> str:
     tid = str(template_id).strip() if template_id is not None else ""
     if not tid:
         return ""
-    pattern = (os.getenv("URL_EMAIL_TEMPLATE_WEB_DETAIL") or "").strip()
+    pattern = resolve_econtract_web_url(os.getenv("URL_EMAIL_TEMPLATE_WEB_DETAIL") or "")
     if not pattern:
         return ""
     if "{id}" in pattern:
@@ -286,7 +290,7 @@ def _apply_text_edits_to_html(
 
 def _get_raw_base_templates(token: str, keyword: str = "") -> list:
     """Helper to fetch raw base templates list from API."""
-    url = os.getenv("URL_GET_BASE_EMAIL_TEMPLATES")
+    url = resolve_econtract_api_url("URL_GET_BASE_EMAIL_TEMPLATES")
     if not url:
         return []
     try:
@@ -307,7 +311,7 @@ def _get_raw_base_templates(token: str, keyword: str = "") -> list:
 
 def _get_raw_org_templates(token: str) -> list:
     """Helper to fetch raw organisation custom templates list from API."""
-    url = os.getenv("URL_LIST_ORG_EMAIL_TEMPLATES")
+    url = resolve_econtract_api_url("URL_LIST_ORG_EMAIL_TEMPLATES")
     if not url:
         return []
     try:
@@ -332,7 +336,7 @@ def _fetch_base_email_templates(
     token: str, keyword: str = "", template_code: str = ""
 ) -> str:
     """GET /service/api/v1/notification/get-template-email?keyword=..."""
-    url = os.getenv("URL_GET_BASE_EMAIL_TEMPLATES")
+    url = resolve_econtract_api_url("URL_GET_BASE_EMAIL_TEMPLATES")
     if not url:
         return "Lỗi: Không tìm thấy URL_GET_BASE_EMAIL_TEMPLATES trong biến môi trường."
 
@@ -505,7 +509,7 @@ def get_base_email_templates(
 
 def _fetch_org_email_templates(token: str) -> str:
     """GET /service/api/v1/notification/list-org-message"""
-    url = os.getenv("URL_LIST_ORG_EMAIL_TEMPLATES")
+    url = resolve_econtract_api_url("URL_LIST_ORG_EMAIL_TEMPLATES")
     if not url:
         return "Lỗi: Không tìm thấy URL_LIST_ORG_EMAIL_TEMPLATES trong biến môi trường."
 
@@ -571,7 +575,7 @@ def get_org_email_templates(
 
 def _fetch_org_email_template_detail(token: str, template_id: str) -> str:
     """GET /service/api/v1/notification/org-message/{id}"""
-    base_url = os.getenv("URL_ORG_EMAIL_TEMPLATE_DETAIL")
+    base_url = resolve_econtract_api_url("URL_ORG_EMAIL_TEMPLATE_DETAIL")
     if not base_url:
         return "Lỗi: Không tìm thấy URL_ORG_EMAIL_TEMPLATE_DETAIL trong biến môi trường."
 
@@ -666,7 +670,7 @@ def _create_org_email_template(
     edits: Optional[list[dict[str, str]]] = None,
 ) -> str:
     """POST /service/api/v1/notification/create-org-message"""
-    url = os.getenv("URL_CREATE_ORG_EMAIL_TEMPLATE")
+    url = resolve_econtract_api_url("URL_CREATE_ORG_EMAIL_TEMPLATE")
     if not url:
         return "Lỗi: Không tìm thấy URL_CREATE_ORG_EMAIL_TEMPLATE trong biến môi trường."
 
@@ -867,8 +871,8 @@ def _update_org_email_template(
     edits: Optional[list[dict[str, str]]] = None,
 ) -> str:
     """PUT /service/api/v1/notification/update-org-message/{id}"""
-    base_url = os.getenv("URL_UPDATE_ORG_EMAIL_TEMPLATE")
-    detail_base_url = os.getenv("URL_ORG_EMAIL_TEMPLATE_DETAIL")
+    base_url = resolve_econtract_api_url("URL_UPDATE_ORG_EMAIL_TEMPLATE")
+    detail_base_url = resolve_econtract_api_url("URL_ORG_EMAIL_TEMPLATE_DETAIL")
     if not base_url:
         return "Lỗi: Không tìm thấy URL_UPDATE_ORG_EMAIL_TEMPLATE trong biến môi trường."
 

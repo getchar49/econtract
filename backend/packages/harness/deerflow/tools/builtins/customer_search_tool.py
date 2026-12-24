@@ -13,6 +13,7 @@ from langchain.tools import ToolRuntime, tool
 from langgraph.typing import ContextT
 
 from deerflow.agents.thread_state import ThreadState
+from deerflow.tools.builtins.econtract_urls import resolve_econtract_api_url
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +22,7 @@ def _search_customers(
     token: str, org_id: str, keyword: str = ""
 ) -> str:
     """GET /api/v1/customers/search"""
-    url = os.getenv("URL_SEARCH_CUSTOMERS")
+    url = resolve_econtract_api_url("URL_SEARCH_CUSTOMERS")
     if not url:
         return "Lỗi: Không tìm thấy URL_SEARCH_CUSTOMERS trong biến môi trường."
 

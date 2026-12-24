@@ -6,6 +6,10 @@ from typing import Optional
 from langchain.tools import ToolRuntime, tool
 from langgraph.typing import ContextT
 from deerflow.agents.thread_state import ThreadState
+from deerflow.tools.builtins.econtract_urls import (
+    resolve_econtract_api_url,
+    resolve_econtract_web_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,19 +58,6 @@ STATUS_MAPPING = {
     2: "Hết hạn",
     35: "Scan",
 }
-
-
-def _ensure_service_prefix(url: Optional[str]) -> str:
-    """Ensure econtractdev URL always includes /service/api/ prefix."""
-    if not url:
-        return ""
-    url = url.strip().rstrip("/")
-    if "econtractdev.mobifone.ai/api/" in url:
-        url = url.replace(
-            "econtractdev.mobifone.ai/api/",
-            "econtractdev.mobifone.ai/service/api/",
-        )
-    return url
 
 
 def _normalize_date(date_str: Optional[str]) -> str:
@@ -122,7 +113,9 @@ def process_contract_data(raw_json: dict) -> str:
 
         doc_id = item.get("id") or item.get("contract_id")
         if doc_id and "detail_url" not in item:
-            result_str += f"- Link chi tiết: https://econtractdev.mobifone.ai/main/form-contract/detail/{doc_id}\n"
+            detail_url = resolve_econtract_web_url(f"/main/form-contract/detail/{doc_id}")
+            if detail_url:
+                result_str += f"- Link chi tiết: {detail_url}\n"
 
     result_str += (
         "\n⚠️ CHỈ DẪN HIỂN THỊ BẮT BUỘC CHO AGENT (THEO KỊCH BẢN NGHIỆM THU):\n"
@@ -213,7 +206,9 @@ def process_received_contract_data(raw_json: dict) -> str:
 
         link_id = contract_id if contract_id is not None else item.get("contract_uid")
         if link_id:
-            result_str += f"- Link chi tiết: https://econtractdev.mobifone.ai/main/form-contract/detail/{link_id}\n"
+            detail_url = resolve_econtract_web_url(f"/main/form-contract/detail/{link_id}")
+            if detail_url:
+                result_str += f"- Link chi tiết: {detail_url}\n"
 
     result_str += (
         "\n⚠️ CHỈ DẪN HIỂN THỊ BẮT BUỘC CHO AGENT:\n"
@@ -236,7 +231,7 @@ def get_contract_created(
     page: int = 0,
     size: int = 10,
 ) -> str:
-    url = _ensure_service_prefix(os.getenv("URL_GET_CONTRACT_CREATED"))
+    url = resolve_econtract_api_url("URL_GET_CONTRACT_CREATED")
     if not url:
         return "Lỗi: Không tìm thấy biến môi trường URL_GET_CONTRACT_CREATED."
 
@@ -294,7 +289,7 @@ def get_contract_received(
     page: int = 0,
     size: int = 10,
 ) -> str:
-    url = _ensure_service_prefix(os.getenv("URL_GET_CONTRACT_RECIEVED"))
+    url = resolve_econtract_api_url("URL_GET_CONTRACT_RECIEVED")
     if not url:
         return "Lỗi: Không tìm thấy biến môi trường URL_GET_CONTRACT_RECIEVED."
 
@@ -355,7 +350,7 @@ def _fetch_paginated_entities(
     max_records: Optional[int] = None,
 ) -> tuple[list[dict], int, Optional[str]]:
     """Generic auto-paginator for eContract paginated search APIs."""
-    url = _ensure_service_prefix(os.getenv(env_var))
+    url = resolve_econtract_api_url(env_var)
     if not url:
         return [], 0, f"Lỗi: Không tìm thấy biến môi trường {env_var}."
 

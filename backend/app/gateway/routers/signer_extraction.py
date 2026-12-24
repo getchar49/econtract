@@ -27,6 +27,11 @@ import urllib3
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
+from deerflow.tools.builtins.econtract_urls import (
+    resolve_econtract_api_url,
+    rewrite_url_origin,
+)
+
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 logger = logging.getLogger(__name__)
@@ -128,20 +133,16 @@ NỘI DUNG HỢP ĐỒNG:
 
 
 def _build_candidate_download_urls(url: str) -> list[str]:
-    """Build candidate download URLs, automatically adding /service/api/v1/... fallback when Nginx SPA returns HTML for /api/v1/..."""
     candidates: list[str] = []
 
-    # 1. If BE sent https://econtractdev.mobifone.ai/api/v1/... (missing /service prefix required by Nginx gateway),
-    # try the /service/api/v1/... URL FIRST or as immediate fallback!
     if "/api/v1/" in url and "/service/api/v1/" not in url:
-        service_url = url.replace("/api/v1/", "/service/api/v1/", 1)
-        candidates.append(service_url)
+        candidates.append(url.replace("/api/v1/", "/service/api/v1/", 1))
 
     candidates.append(url)
 
     internal_base = os.getenv("ECONTRACT_INTERNAL_BASE_URL", "").strip()
-    if internal_base and "econtractdev.mobifone.ai" in url:
-        replaced = re.sub(r"^https?://econtractdev\.mobifone\.ai", internal_base.rstrip("/"), url)
+    if internal_base:
+        replaced = rewrite_url_origin(url, internal_base)
         if replaced not in candidates:
             candidates.append(replaced)
         if "/api/v1/" in replaced and "/service/api/v1/" not in replaced:
@@ -571,7 +572,7 @@ def _match_signers_with_customers(
     token: str = "",
     business_context: Optional[dict[str, Any]] = None,
 ) -> list[ExtractedSigner]:
-    url = os.getenv("URL_SEARCH_CUSTOMERS", "").strip()
+    url = resolve_econtract_api_url("URL_SEARCH_CUSTOMERS")
     results: list[ExtractedSigner] = []
     used_recipient_refs: set[str] = set()
     participant_ordering_counts: dict[str, int] = {}

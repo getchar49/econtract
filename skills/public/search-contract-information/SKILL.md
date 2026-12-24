@@ -84,13 +84,6 @@ Sau khi nhận được kết quả từ tool, trả về câu trả lời cho n
 - Loại tài liệu: [Loại tài liệu]
 Anh/chị có thể xem chi tiết hợp đồng tại link: [Link chi tiết]"
 
-*(Ví dụ minh họa khi output thực tế):*
-"Hợp đồng tương ứng yêu cầu mà anh/chị tìm kiếm là:
-- Tên tài liệu: Hợp đồng lao động có thời hạn MDH
-- Mã tài liệu: TxYylpiQ
-- Loại tài liệu: Hợp đồng lao động
-Anh/chị có thể xem chi tiết hợp đồng tại link: https://econtractdev.mobifone.ai/main/form-contract/detail/393113?page=1&filter_type=&filter_contract_no=&filter_from_date=&filter_to_date=&isOrg=off&organization_id=&status=processing&filter_name="
-
 ## Fallback
 
 Nếu không tìm thấy kết quả từ tool:
