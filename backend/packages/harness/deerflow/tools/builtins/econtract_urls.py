@@ -14,8 +14,8 @@ def get_econtract_api_base_url() -> str:
     return f"{web_base}/service" if web_base else ""
 
 
-def resolve_econtract_api_url(env_var: str) -> str:
-    raw = (os.getenv(env_var) or "").strip()
+def resolve_econtract_api_url(env_var: str, default_path: str = "") -> str:
+    raw = (os.getenv(env_var) or default_path).strip()
     if not raw:
         return ""
     if raw.startswith(("http://", "https://")):

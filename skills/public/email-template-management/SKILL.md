@@ -108,15 +108,13 @@ Anh/chị muốn chỉnh sửa gì?"
 
 ## Output Format
 
-### Quy tắc hiển thị ID & Liên kết mẫu
-- Luôn hiển thị rõ **Mã định danh (ID)**.
-- **Chỉ** hiển thị dòng **Liên kết mẫu** và câu mời bấm xem chi tiết khi kết quả tool thực sự chứa URL hợp lệ (`http://` hoặc `https://`); giữ nguyên định dạng liên kết Markdown `[Xem chi tiết mẫu email](URL)` để khung chat hiển thị dạng bấm được.
-- Nếu tool **không** trả về URL: CHỈ ghi `Mã định danh (ID): [ID]` dạng văn bản thuần, **tuyệt đối không** viết "bấm vào ID" hay "bấm vào liên kết".
+### Quy tắc hiển thị ID
+- Luôn hiển thị rõ **Mã định danh (ID)** của bản ghi `org-message`.
+- Không tự ghép hay chèn URL mẫu email vào nội dung trả lời; giao diện eContract tự dựng liên kết từ trường `email_template_id` trong SSE.
 
 ### Khi tạo thành công
 "Đã tạo mẫu email [Tên mẫu] thành công!
-- Mã định danh (ID): [ID]
-- Liên kết mẫu: [URL] *(chỉ hiển thị nếu tool trả về URL)*"
+- Mã định danh (ID): [ID]"
 
 ### Khi cập nhật thành công
 "Đã cập nhật mẫu email [Tên mẫu] thành công!

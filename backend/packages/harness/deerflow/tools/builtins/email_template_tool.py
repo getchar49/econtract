@@ -21,66 +21,43 @@ from langchain.tools import ToolRuntime, tool
 from langgraph.typing import ContextT
 
 from deerflow.agents.thread_state import ThreadState
-from deerflow.tools.builtins.econtract_urls import (
-    resolve_econtract_api_url,
-    resolve_econtract_web_url,
-)
+from deerflow.tools.builtins.econtract_urls import resolve_econtract_api_url
 
 logger = logging.getLogger(__name__)
 
-
-def _build_email_template_detail_url(template_id: object) -> str:
-    """Build web detail URL for an organisation email template from env pattern.
-
-    Reads `URL_EMAIL_TEMPLATE_WEB_DETAIL`, e.g.:
-      - https://<domain>/main/email-template/detail/{id}
-      - https://<domain>/main/email-template/detail
-    Returns empty string if env var or template_id is missing.
-    """
-    tid = str(template_id).strip() if template_id is not None else ""
-    if not tid:
-        return ""
-    pattern = resolve_econtract_web_url(os.getenv("URL_EMAIL_TEMPLATE_WEB_DETAIL") or "")
-    if not pattern:
-        return ""
-    if "{id}" in pattern:
-        return pattern.replace("{id}", tid)
-    return f"{pattern.rstrip('/')}/{tid}"
+MAX_INT32 = 2_147_483_647
 
 
-def _format_template_markdown_link(
-    template_id: object, label: str = "Xem chi tiết mẫu email"
-) -> str:
-    """Format template detail URL as a Markdown link so chat UIs render it clickable."""
-    detail_url = _build_email_template_detail_url(template_id)
-    if not detail_url:
-        return ""
-    return f"[{label}]({detail_url})"
+def _parse_positive_int_id(value: object) -> Optional[int]:
+    if isinstance(value, bool) or value is None:
+        return None
+    s = str(value).strip()
+    if not s or not s.isdigit() or (len(s) > 1 and s.startswith("0")):
+        return None
+    num = int(s)
+    return num if 1 <= num <= MAX_INT32 else None
+
+
+def _record_email_template_id(configurable: Optional[dict], template_id: object) -> None:
+    if not isinstance(configurable, dict):
+        return
+    sse_action = configurable.get("_sse_action")
+    if not isinstance(sse_action, dict):
+        return
+    parsed = _parse_positive_int_id(template_id)
+    if parsed is not None:
+        sse_action["email_template_id"] = parsed
 
 
 def _format_template_identity_lines(template_id: object) -> str:
-    """Return standardized ID + Markdown detail link lines for org email template responses."""
     tid = str(template_id).strip() if template_id is not None else ""
-    if not tid:
-        return ""
-    md_link = _format_template_markdown_link(tid)
-    lines = f"- Mã định danh (ID): {tid}\n"
-    if md_link:
-        lines += f"- Liên kết mẫu: {md_link}\n"
-    return lines
+    return f"- Mã định danh (ID): {tid}\n" if tid else ""
 
 
-def _format_post_action_guidance(template_id: object, action_label: str) -> str:
-    """Build post-create/update guidance that only mentions clickable links when a URL exists."""
-    if _build_email_template_detail_url(template_id):
-        return (
-            f"⚠️ CHỈ DẪN BẮT BUỘC: Khi trả lời người dùng, hãy báo đã {action_label} mẫu email thành công "
-            "kèm đầy đủ Mã định danh (ID) và Liên kết mẫu để người dùng bấm xem chi tiết."
-        )
+def _format_post_action_guidance(action_label: str) -> str:
     return (
-        f"⚠️ CHỈ DẪN BẮT BUỘC: Khi trả lời người dùng, hãy báo đã {action_label} mẫu email thành công "
-        "kèm Mã định danh (ID). Hiện chưa có Liên kết mẫu nên CHỈ hiển thị ID dạng văn bản, "
-        "TUYỆT ĐỐI không viết 'bấm vào ID' hay 'bấm vào liên kết'."
+        f"⚠️ CHỈ DẪN BẮT BUỘC: Báo đã {action_label} mẫu email thành công kèm Mã định danh (ID). "
+        "Không tự ghép hay chèn URL vào nội dung trả lời (giao diện eContract tự dựng liên kết từ ID)."
     )
 
 
@@ -400,8 +377,6 @@ def _fetch_base_email_templates(
                     ex_tpl = existing_org_map[code.lower()]
                     ex_id = ex_tpl.get("id", "")
                     ex_name = ex_tpl.get("name", "")
-                    ex_link = _format_template_markdown_link(ex_id)
-                    ex_link_line = f"- Liên kết mẫu: {ex_link}\n" if ex_link else ""
                     available_new = [
                         t.get("codeName") or t.get("name", "")
                         for t in templates
@@ -410,12 +385,10 @@ def _fetch_base_email_templates(
                     return (
                         f"⚠️ PHÁT HIỆN MẪU ĐÃ TỒN TẠI TRONG TỔ CHỨC (ĐIỀU KIỆN NGOẠI LỆ):\n"
                         f"- Mẫu email '{code_name}' (mã `{code}`) ĐÃ ĐƯỢC KHỞI TẠO TRƯỚC ĐÓ trong tổ chức với ID={ex_id} (Tiêu đề hiện tại: `{ex_name}`).\n"
-                        f"{ex_link_line}"
                         f"- Theo quy định nghiệp vụ: 'Mẫu email mới khởi tạo không được trùng với mẫu email đã tạo trước đó'.\n\n"
                         f"⚠️ CHỈ DẪN BẮT BUỘC CHO AGENT:\n"
-                        f"Hãy thông báo ngay cho người dùng biết mẫu '{code_name}' đã được khởi tạo trước đó trên hệ thống (ID: {ex_id}"
-                        + (f", Liên kết: {ex_link}" if ex_link else "")
-                        + f"), nên không thể khởi tạo trùng mới. Hỏi người dùng xem anh/chị muốn:\n"
+                        f"Hãy thông báo ngay cho người dùng biết mẫu '{code_name}' đã được khởi tạo trước đó trên hệ thống (ID: {ex_id}), "
+                        f"nên không thể khởi tạo trùng mới. Hỏi người dùng xem anh/chị muốn:\n"
                         f"1. Chuyển sang **Chỉnh sửa mẫu email** '{code_name}' (ID: {ex_id}) này, hay\n"
                         f"2. Chọn một mẫu email khác **chưa được khởi tạo** trong tổ chức (bao gồm: {', '.join(available_new)})."
                     )
@@ -539,12 +512,10 @@ def _fetch_org_email_templates(token: str) -> str:
             name = tpl.get("name", "Không có tên")
             tpl_id = tpl.get("id", "")
             code_name = tpl.get("codeName", tpl.get("code", ""))
-            md_link = _format_template_markdown_link(tpl_id, label="Xem mẫu")
-            link_part = f" — {md_link}" if md_link else ""
-            result += f"\n{idx}. Tên mẫu: {code_name} — Tiêu đề: {name} (ID: {tpl_id}){link_part}\n"
+            result += f"\n{idx}. Tên mẫu: {code_name} — Tiêu đề: {name} (ID: {tpl_id})\n"
 
         result += (
-            "\n⚠️ CHỈ DẪN BẮT BUỘC: Hãy in danh sách các mẫu email trên ra câu trả lời (kèm mã định danh ID và liên kết mẫu nếu có) và hỏi: "
+            "\n⚠️ CHỈ DẪN BẮT BUỘC: Hãy in danh sách các mẫu email trên ra câu trả lời (kèm mã định danh ID) và hỏi: "
             "'Anh/chị vui lòng chọn tên mẫu email cần chỉnh sửa.'"
         )
         return result
@@ -573,7 +544,11 @@ def get_org_email_templates(
 # 3. Organisation email template detail
 # ---------------------------------------------------------------------------
 
-def _fetch_org_email_template_detail(token: str, template_id: str) -> str:
+def _fetch_org_email_template_detail(
+    token: str,
+    template_id: str,
+    configurable: Optional[dict] = None,
+) -> str:
     """GET /service/api/v1/notification/org-message/{id}"""
     base_url = resolve_econtract_api_url("URL_ORG_EMAIL_TEMPLATE_DETAIL")
     if not base_url:
@@ -612,11 +587,10 @@ def _fetch_org_email_template_detail(token: str, template_id: str) -> str:
 
         readable_preview = _extract_readable_text_from_html(mail_template)
         var_str = _format_variables(variables)
-        md_link = _format_template_markdown_link(template_id)
+        resolved_id = tpl.get("id", template_id)
+        _record_email_template_id(configurable, resolved_id)
 
-        result = f"📧 Chi tiết mẫu email tùy chỉnh (Mã định danh ID: {template_id})\n"
-        if md_link:
-            result += f"- Liên kết mẫu: {md_link}\n"
+        result = f"📧 Chi tiết mẫu email tùy chỉnh (Mã định danh ID: {resolved_id})\n"
         if code_name:
             result += f"- Tên mẫu gốc: {code_name}\n"
         if code:
@@ -626,7 +600,7 @@ def _fetch_org_email_template_detail(token: str, template_id: str) -> str:
         result += f"- Nội dung hiện tại (toàn văn):\n{readable_preview}\n\n"
         result += (
             "⚠️ CHỈ DẪN BẮT BUỘC:\n"
-            "1. Giao diện Web không hiển thị kết quả tool này cho người dùng. Hãy in trực tiếp Mã định danh (ID), Liên kết mẫu (chỉ khi tool có trả về URL), Tiêu đề, TOÀN BỘ Nội dung hiện tại (nguyên văn, KHÔNG tự tóm tắt hay rút gọn) và Biến khả dụng của mẫu email này ra câu trả lời và hỏi: 'Anh/chị muốn chỉnh sửa thông tin gì?'\n"
+            "1. Giao diện Web không hiển thị kết quả tool này cho người dùng. Hãy in trực tiếp Mã định danh (ID), Tiêu đề, TOÀN BỘ Nội dung hiện tại (nguyên văn, KHÔNG tự tóm tắt hay rút gọn) và Biến khả dụng của mẫu email này ra câu trả lời (không tự ghép URL) và hỏi: 'Anh/chị muốn chỉnh sửa thông tin gì?'\n"
             "2. Khi người dùng yêu cầu sửa Tiêu đề hoặc sửa Nội dung, bạn BẮT BUỘC gọi tool `update_org_email_template` (nếu chỉ sửa tiêu đề thì truyền `mail_template='KEEP_CURRENT_HTML'`; nếu sửa 1 câu/đoạn trong nội dung thì truyền `old_text` và `new_text`; nếu sửa nhiều đoạn cùng lúc thì truyền `edits=[{\"old_text\": ..., \"new_text\": ...}, ...]`)."
         )
 
@@ -650,10 +624,11 @@ def get_org_email_template_detail(
     Args:
         template_id: ID của mẫu email tùy chỉnh cần xem chi tiết.
     """
-    token = runtime.config.get("configurable", {}).get("token_authorization")
+    configurable = runtime.config.get("configurable", {})
+    token = configurable.get("token_authorization")
     if not token:
         return "Lỗi: Không tìm thấy token xác thực."
-    return _fetch_org_email_template_detail(token, template_id)
+    return _fetch_org_email_template_detail(token, template_id, configurable=configurable)
 
 
 # ---------------------------------------------------------------------------
@@ -668,6 +643,7 @@ def _create_org_email_template(
     old_text: str = "",
     new_text: str = "",
     edits: Optional[list[dict[str, str]]] = None,
+    configurable: Optional[dict] = None,
 ) -> str:
     """POST /service/api/v1/notification/create-org-message"""
     url = resolve_econtract_api_url("URL_CREATE_ORG_EMAIL_TEMPLATE")
@@ -681,7 +657,6 @@ def _create_org_email_template(
             ex_id = org_tpl.get("id", "")
             ex_code_name = org_tpl.get("codeName") or code
             ex_name = org_tpl.get("name", "")
-            ex_link = _format_template_markdown_link(ex_id)
             logger.warning(
                 "Template code '%s' already exists in org (id=%s, name='%s')",
                 code,
@@ -689,9 +664,7 @@ def _create_org_email_template(
                 ex_name,
             )
             return (
-                f"⚠️ Mẫu email '{ex_code_name}' (mã `{code}`) đã được khởi tạo trước đó trong tổ chức (ID: {ex_id}, Tiêu đề hiện tại: `{ex_name}`"
-                + (f", Liên kết: {ex_link}" if ex_link else "")
-                + ").\n"
+                f"⚠️ Mẫu email '{ex_code_name}' (mã `{code}`) đã được khởi tạo trước đó trong tổ chức (ID: {ex_id}, Tiêu đề hiện tại: `{ex_name}`).\n"
                 f"Theo quy định hệ thống, mẫu email mới khởi tạo không được trùng với mẫu email đã tạo trước đó.\n"
                 f"Hãy thông báo cho người dùng biết mẫu này đã tồn tại và hỏi xem anh/chị muốn chuyển sang Chỉnh sửa mẫu email này (ID: {ex_id}) hay chọn một mẫu email gốc khác chưa được tạo."
             )
@@ -784,13 +757,14 @@ def _create_org_email_template(
                             new_id = str(refreshed_tpl.get("id"))
                         break
 
+            _record_email_template_id(configurable, new_id)
             out = (
                 f"✅ Đã tạo mẫu email thành công!\n"
                 f"- Tên mẫu: {body.get('codeName', code)}\n"
                 f"- Tiêu đề: {name}\n"
                 f"- Mã mẫu gốc: {body.get('code')}\n"
                 f"{_format_template_identity_lines(new_id)}"
-                f"\n{_format_post_action_guidance(new_id, 'tạo')}"
+                f"\n{_format_post_action_guidance('tạo')}"
             )
             return out
 
@@ -837,7 +811,8 @@ def create_org_email_template(
         new_text: Đoạn văn bản mới thay thế cho `old_text` (nếu sửa 1 đoạn).
         edits: Danh sách các cặp `{"old_text": "...", "new_text": "..."}` khi người dùng muốn sửa nhiều đoạn cùng lúc.
     """
-    token = runtime.config.get("configurable", {}).get("token_authorization")
+    configurable = runtime.config.get("configurable", {})
+    token = configurable.get("token_authorization")
     if not token:
         return "Lỗi: Không tìm thấy token xác thực."
 
@@ -854,6 +829,7 @@ def create_org_email_template(
         old_text=(old_text or "").strip(),
         new_text=(new_text or "").strip(),
         edits=edits,
+        configurable=configurable,
     )
 
 
@@ -869,6 +845,7 @@ def _update_org_email_template(
     old_text: str = "",
     new_text: str = "",
     edits: Optional[list[dict[str, str]]] = None,
+    configurable: Optional[dict] = None,
 ) -> str:
     """PUT /service/api/v1/notification/update-org-message/{id}"""
     base_url = resolve_econtract_api_url("URL_UPDATE_ORG_EMAIL_TEMPLATE")
@@ -942,13 +919,14 @@ def _update_org_email_template(
         )
 
         if resp.status_code == 200:
+            _record_email_template_id(configurable, template_id)
             readable_after = _extract_readable_text_from_html(final_html)
             return (
                 f"✅ Đã cập nhật mẫu email thành công!\n"
                 f"{_format_template_identity_lines(template_id)}"
                 f"- Tiêu đề mới: {name}\n"
                 f"- Nội dung sau khi cập nhật:\n{readable_after}\n\n"
-                f"{_format_post_action_guidance(template_id, 'cập nhật')}"
+                f"{_format_post_action_guidance('cập nhật')}"
             )
 
         if resp.status_code == 404:
@@ -990,7 +968,8 @@ def update_org_email_template(
         new_text: Câu/đoạn văn bản mới dùng để thay thế cho `old_text` (nếu sửa 1 đoạn).
         edits: Danh sách các cặp `{"old_text": "...", "new_text": "..."}` khi người dùng sửa nhiều đoạn cùng lúc.
     """
-    token = runtime.config.get("configurable", {}).get("token_authorization")
+    configurable = runtime.config.get("configurable", {})
+    token = configurable.get("token_authorization")
     if not token:
         return "Lỗi: Không tìm thấy token xác thực."
 
@@ -1007,4 +986,5 @@ def update_org_email_template(
         old_text=(old_text or "").strip(),
         new_text=(new_text or "").strip(),
         edits=edits,
+        configurable=configurable,
     )

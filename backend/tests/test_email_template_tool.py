@@ -1,9 +1,4 @@
-"""Offline unit tests for email_template_tool (TN1).
-
-Runs with either `pytest` (in CI/container) or directly with Python's built-in
-`unittest` inside a minimal local `.venv` without needing langchain/langgraph/requests
-installed globally.
-"""
+"""Offline unit tests for email_template_tool (YC1)."""
 
 from __future__ import annotations
 
@@ -14,14 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-# Ensure harness package is importable when running from repo root
 HARNESS_DIR = Path(__file__).resolve().parents[1] / "packages" / "harness"
 if str(HARNESS_DIR) not in sys.path:
     sys.path.insert(0, str(HARNESS_DIR))
 
 
 def _ensure_stub_deps() -> None:
-    """Provide lightweight stubs when running in a minimal local venv without LangChain."""
     if "requests" not in sys.modules:
         try:
             import requests  # noqa: F401
@@ -122,29 +115,25 @@ def _mock_response(status_code: int = 200, json_data=None, text: str = "") -> Ma
 
 
 class TestEmailTemplateTool(unittest.TestCase):
-    def test_build_email_template_detail_url(self):
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("URL_EMAIL_TEMPLATE_WEB_DETAIL", None)
-            self.assertEqual(ett._build_email_template_detail_url("52"), "")
+    def test_parse_positive_int_id(self):
+        self.assertEqual(ett._parse_positive_int_id(52), 52)
+        self.assertEqual(ett._parse_positive_int_id("2147483647"), 2_147_483_647)
+        self.assertIsNone(ett._parse_positive_int_id(0))
+        self.assertIsNone(ett._parse_positive_int_id(-5))
+        self.assertIsNone(ett._parse_positive_int_id("052"))
+        self.assertIsNone(ett._parse_positive_int_id(True))
+        self.assertIsNone(ett._parse_positive_int_id(2_147_483_648))
+        self.assertIsNone(ett._parse_positive_int_id("abc"))
+        self.assertIsNone(ett._parse_positive_int_id(None))
 
-        with patch.dict(
-            os.environ,
-            {"URL_EMAIL_TEMPLATE_WEB_DETAIL": "https://econtractdev.mobifone.ai/main/email-template/detail/{id}"},
-        ):
-            self.assertEqual(
-                ett._build_email_template_detail_url(52),
-                "https://econtractdev.mobifone.ai/main/email-template/detail/52",
-            )
-            self.assertEqual(ett._build_email_template_detail_url(""), "")
+    def test_record_email_template_id(self):
+        sse_action = {}
+        ett._record_email_template_id({"_sse_action": sse_action}, "108")
+        self.assertEqual(sse_action["email_template_id"], 108)
 
-        with patch.dict(
-            os.environ,
-            {"URL_EMAIL_TEMPLATE_WEB_DETAIL": "https://econtractdev.mobifone.ai/main/email-template/detail/"},
-        ):
-            self.assertEqual(
-                ett._build_email_template_detail_url("108"),
-                "https://econtractdev.mobifone.ai/main/email-template/detail/108",
-            )
+        sse_invalid = {}
+        ett._record_email_template_id({"_sse_action": sse_invalid}, "0")
+        self.assertNotIn("email_template_id", sse_invalid)
 
     def test_extract_readable_text_unescapes_entities(self):
         preview = ett._extract_readable_text_from_html(SAMPLE_HTML)
@@ -180,12 +169,11 @@ class TestEmailTemplateTool(unittest.TestCase):
         self.assertEqual(failed, ["Câu này hoàn toàn không tồn tại"])
         self.assertEqual(updated, SAMPLE_HTML)
 
-    def test_create_org_email_template_fallbacks_to_list_for_id_and_includes_link(self):
+    def test_create_org_email_template_fallbacks_to_list_for_id_and_records_sse(self):
         env = {
             "URL_CREATE_ORG_EMAIL_TEMPLATE": "http://mock/create-org-message",
             "URL_LIST_ORG_EMAIL_TEMPLATES": "http://mock/list-org-message",
             "URL_GET_BASE_EMAIL_TEMPLATES": "http://mock/get-template-email",
-            "URL_EMAIL_TEMPLATE_WEB_DETAIL": "https://econtractdev.mobifone.ai/main/email-template/detail/{id}",
         }
         base_tpl = {
             "id": 9,
@@ -195,13 +183,13 @@ class TestEmailTemplateTool(unittest.TestCase):
             "mailTemplate": SAMPLE_HTML,
             "type": 1,
         }
-        # First list-org-message returns empty (not yet created), second returns newly created id=205
         list_calls = [
             _mock_response(200, []),
             _mock_response(200, [{"id": 205, "code": "contract_sign_config", "name": "[Ký gấp] #CONTRACTNAME#"}]),
         ]
         base_resp = _mock_response(200, [base_tpl])
-        post_resp = _mock_response(200, {})  # API returned empty JSON without id
+        post_resp = _mock_response(200, {})
+        sse_action = {}
 
         def fake_get(url, **_kwargs):
             if "list-org-message" in url:
@@ -217,11 +205,14 @@ class TestEmailTemplateTool(unittest.TestCase):
                 name="[Ký gấp] #CONTRACTNAME#",
                 old_text="Kính gửi #RECEIVERNAME#",
                 new_text="Chào #RECEIVERNAME#",
+                configurable={"_sse_action": sse_action},
             )
 
         self.assertIn("Đã tạo mẫu email thành công", res)
         self.assertIn("Mã định danh (ID): 205", res)
-        self.assertIn("https://econtractdev.mobifone.ai/main/email-template/detail/205", res)
+        self.assertNotIn("http://", res)
+        self.assertNotIn("https://", res)
+        self.assertEqual(sse_action["email_template_id"], 205)
         sent_body = mock_post.call_args.kwargs["json"]
         self.assertIn("<table>", sent_body["mailTemplate"])
         self.assertIn("Chào #RECEIVERNAME#", sent_body["mailTemplate"])
@@ -235,6 +226,7 @@ class TestEmailTemplateTool(unittest.TestCase):
             200,
             {"id": 52, "code": "contract_transfer_config", "name": "Tiêu đề cũ", "mailTemplate": SAMPLE_HTML},
         )
+        sse_action = {}
 
         with patch.dict(os.environ, env), \
              patch.object(ett.requests, "get", return_value=detail_resp), \
@@ -245,22 +237,24 @@ class TestEmailTemplateTool(unittest.TestCase):
                 name="Tiêu đề cũ",
                 old_text="Đoạn không có trong email",
                 new_text="Đoạn mới",
+                configurable={"_sse_action": sse_action},
             )
 
         self.assertIn("CHƯA lưu thay đổi", res)
+        self.assertNotIn("email_template_id", sse_action)
         mock_put.assert_not_called()
 
-    def test_update_org_email_template_success_includes_id_and_link(self):
+    def test_update_org_email_template_success_records_sse_without_url(self):
         env = {
             "URL_UPDATE_ORG_EMAIL_TEMPLATE": "http://mock/update-org-message",
             "URL_ORG_EMAIL_TEMPLATE_DETAIL": "http://mock/org-message",
-            "URL_EMAIL_TEMPLATE_WEB_DETAIL": "https://econtractdev.mobifone.ai/main/email-template/detail/{id}",
         }
         detail_resp = _mock_response(
             200,
             {"id": 52, "code": "contract_transfer_config", "name": "Tiêu đề cũ", "mailTemplate": SAMPLE_HTML},
         )
         put_resp = _mock_response(200, {"status": 200})
+        sse_action = {}
 
         with patch.dict(os.environ, env), \
              patch.object(ett.requests, "get", return_value=detail_resp), \
@@ -270,20 +264,22 @@ class TestEmailTemplateTool(unittest.TestCase):
                 template_id="52",
                 name="Tiêu đề mới",
                 edits=[{"old_text": "Trân trọng cảm ơn & chúc thành công!", "new_text": "Cảm ơn Quý khách!"}],
+                configurable={"_sse_action": sse_action},
             )
 
         self.assertIn("Đã cập nhật mẫu email thành công", res)
         self.assertIn("Mã định danh (ID): 52", res)
-        self.assertIn("https://econtractdev.mobifone.ai/main/email-template/detail/52", res)
+        self.assertNotIn("http://", res)
+        self.assertNotIn("https://", res)
+        self.assertEqual(sse_action["email_template_id"], 52)
         sent_body = mock_put.call_args.kwargs["json"]
         self.assertIn("<table>", sent_body["mailTemplate"])
         self.assertIn("Cảm ơn Quý khách!", sent_body["mailTemplate"])
 
-    def test_list_and_detail_include_id_and_link(self):
+    def test_list_and_detail_record_sse_on_detail_only_without_urls(self):
         env = {
             "URL_LIST_ORG_EMAIL_TEMPLATES": "http://mock/list-org-message",
             "URL_ORG_EMAIL_TEMPLATE_DETAIL": "http://mock/org-message",
-            "URL_EMAIL_TEMPLATE_WEB_DETAIL": "https://econtractdev.mobifone.ai/main/email-template/detail/{id}",
         }
         list_resp = _mock_response(
             200,
@@ -293,16 +289,20 @@ class TestEmailTemplateTool(unittest.TestCase):
             200,
             {"id": 108, "code": "review", "codeName": "Yêu cầu xem xét hợp đồng", "name": "Xem xét", "mailTemplate": SAMPLE_HTML, "templateVariables": {"CONTRACTNAME": "Tên HĐ"}},
         )
+        sse_action = {}
 
         with patch.dict(os.environ, env), patch.object(ett.requests, "get", return_value=list_resp):
             list_out = ett._fetch_org_email_templates("tok")
         self.assertIn("(ID: 108)", list_out)
-        self.assertIn("[Xem mẫu](https://econtractdev.mobifone.ai/main/email-template/detail/108)", list_out)
+        self.assertNotIn("https://", list_out)
 
         with patch.dict(os.environ, env), patch.object(ett.requests, "get", return_value=detail_resp):
-            detail_out = ett._fetch_org_email_template_detail("tok", "108")
+            detail_out = ett._fetch_org_email_template_detail(
+                "tok", "108", configurable={"_sse_action": sse_action}
+            )
         self.assertIn("Mã định danh ID: 108", detail_out)
-        self.assertIn("[Xem chi tiết mẫu email](https://econtractdev.mobifone.ai/main/email-template/detail/108)", detail_out)
+        self.assertNotIn("https://", detail_out)
+        self.assertEqual(sse_action["email_template_id"], 108)
 
     def test_detail_recovers_base_table_html_consistently_with_update(self):
         env = {
@@ -335,19 +335,9 @@ class TestEmailTemplateTool(unittest.TestCase):
         self.assertIn("Hệ thống eContract thông báo hợp đồng", detail_out)
         self.assertNotIn("BA Mã hợp đồng", detail_out)
 
-    def test_post_action_guidance_suppresses_click_instruction_without_url(self):
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("URL_EMAIL_TEMPLATE_WEB_DETAIL", None)
-            no_url_msg = ett._format_post_action_guidance("116", "cập nhật")
-            self.assertIn("TUYỆT ĐỐI không viết 'bấm vào ID'", no_url_msg)
-            self.assertNotIn("để người dùng bấm xem chi tiết", no_url_msg)
-
-        with patch.dict(
-            os.environ,
-            {"URL_EMAIL_TEMPLATE_WEB_DETAIL": "https://econtractdev.mobifone.ai/email/{id}"},
-        ):
-            with_url_msg = ett._format_post_action_guidance("116", "cập nhật")
-            self.assertIn("để người dùng bấm xem chi tiết", with_url_msg)
+    def test_post_action_guidance_forbids_manual_url(self):
+        msg = ett._format_post_action_guidance("cập nhật")
+        self.assertIn("Không tự ghép hay chèn URL", msg)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,9 @@
-"""Offline unit tests for paginated contract fetchers and export_statistical_report_excel."""
+"""Offline unit tests for export_statistical_report_excel (YC2) and reports download router."""
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -11,9 +12,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-HARNESS_DIR = Path(__file__).resolve().parents[1] / "packages" / "harness"
-if str(HARNESS_DIR) not in sys.path:
-    sys.path.insert(0, str(HARNESS_DIR))
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+HARNESS_DIR = BACKEND_DIR / "packages" / "harness"
+for _p in (str(HARNESS_DIR), str(BACKEND_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 
 def _ensure_stub_deps() -> None:
@@ -92,10 +95,11 @@ def _load_builtin(name: str):
 
 
 _load_builtin("econtract_urls")
-csr = _load_builtin("contract_status_report_tool")
 sci = _load_builtin("search_contract_information_tool")
-_load_builtin("excel_export_service")
+ees = _load_builtin("excel_export_service")
 eet = _load_builtin("excel_export_tool")
+
+HAS_FASTAPI = importlib.util.find_spec("fastapi") is not None
 
 
 def _mock_resp(status_code: int = 200, json_data=None, text: str = "{}") -> MagicMock:
@@ -133,81 +137,121 @@ class TestExcelExportTool(unittest.TestCase):
         self.assertEqual(len(items), 5)
         self.assertEqual(mock_get.call_count, 2)
 
-    def test_export_status_summary_proxy_mode(self):
-        chunk_resp = _mock_resp(
-            200,
-            [
-                {"orgName": "TT CNTT", "processed": 10, "processing": 2, "total": 12},
-                {"orgName": "Big Data", "processed": 4, "processing": 1, "total": 5},
-            ],
+    def test_rp_by_status_within_31_days_emits_exact_4_filter_keys(self):
+        sse_action = {}
+        out = eet._export_statistical_report_excel(
+            report_type="status_summary",
+            token_authorization="tok",
+            org_id="12",
+            start_date="01/12/2026",
+            end_date="31/12/2026",
+            fetch_child_data=True,
+            text_search="  Mobifone  ",
+            configurable={"_sse_action": sse_action},
         )
-        with tempfile.TemporaryDirectory() as tmpdir:
-            env = {
-                "URL_CONTRACT_STATUS_REPORT": "http://mock/report",
-                "EXCEL_EXPORT_DIR": tmpdir,
-                "URL_ECONTRACT_EXCEL_PROXY_PATTERN": "https://econtractdev.mobifone.ai/ai-files/{bot_id}/{thread_id}/{filename}",
-            }
-            with patch.dict(os.environ, env, clear=False), \
-                 patch.object(csr.requests, "get", return_value=chunk_resp):
-                os.environ.pop("URL_ECONTRACT_UPLOAD_EXCEL", None)
-                out = eet._export_statistical_report_excel(
-                    report_type="status_summary",
-                    token_authorization="tok",
-                    org_id=10,
-                    bot_id="b1",
-                    thread_id="t1",
-                    start_date="01/12/2026",
-                    end_date="31/12/2026",
-                )
 
-            self.assertIn("Đã xuất file Excel thành công", out)
-            self.assertIn("https://econtractdev.mobifone.ai/ai-files/b1/t1/bao_cao_thong_ke_hop_dong_", out)
-            xlsx_files = list(Path(tmpdir).glob("*.xlsx"))
-            self.assertEqual(len(xlsx_files), 1)
-            self.assertTrue(xlsx_files[0].read_bytes().startswith(b"PK"))
-
-    def test_export_received_contracts_local_temp_mode(self):
-        recv_resp = _mock_resp(
-            200,
+        self.assertIn("Bạn có thể tải báo cáo trạng thái hợp đồng", out)
+        self.assertNotIn("http://", out)
+        self.assertNotIn("https://", out)
+        self.assertEqual(
+            sse_action["excel"],
             {
-                "entities": [
-                    {
-                        "name": "Người ký A",
-                        "status": 20,
-                        "participant": {
-                            "contract": {
-                                "name": "HĐ Nhận 1",
-                                "contract_no": "REC-01",
-                                "status": 20,
-                                "created_at": "2026-12-15",
-                                "contract_uid": "UID-R1",
-                            }
-                        },
-                    }
-                ],
-                "total_elements": 1,
-                "total_pages": 1,
+                "code": "rp-by-status",
+                "orgId": 12,
+                "filters": {
+                    "from_date": "2026-12-01",
+                    "to_date": "2026-12-31",
+                    "fetchChildData": True,
+                    "textSearch": "Mobifone",
+                },
             },
         )
+        self.assertEqual(
+            set(sse_action["excel"]["filters"].keys()),
+            {"from_date", "to_date", "fetchChildData", "textSearch"},
+        )
+
+    def test_rp_by_status_over_31_days_reminds_without_excel_payload(self):
+        sse_action = {}
+        out = eet._export_statistical_report_excel(
+            report_type="rp-by-status",
+            token_authorization="tok",
+            org_id=12,
+            start_date="2026-11-01",
+            end_date="2026-12-31",
+            configurable={"_sse_action": sse_action},
+        )
+
+        self.assertIn("tối đa 31 ngày", out)
+        self.assertNotIn("excel", sse_action)
+
+    def test_export_contract_list_creates_file_and_emits_file_id_only(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            env = {
-                "URL_GET_CONTRACT_RECIEVED": "http://mock/received",
-                "EXCEL_EXPORT_DIR": tmpdir,
-            }
-            with patch.dict(os.environ, env, clear=False), \
-                 patch.object(sci.requests, "get", return_value=recv_resp):
-                os.environ.pop("URL_ECONTRACT_UPLOAD_EXCEL", None)
-                os.environ.pop("URL_ECONTRACT_EXCEL_PROXY_PATTERN", None)
+            sse_action = {}
+            fake_identity = ees.VerifiedCaller(user_id=77, org_id=88)
+            fake_entities = [
+                {
+                    "contract_id": 501,
+                    "name": "HĐ Nhận 1",
+                    "contract_no": "REC-01",
+                    "status": 20,
+                    "created_at": "2026-12-15",
+                    "contract_uid": "UID-R1",
+                }
+            ]
+            with patch.dict(os.environ, {"EXCEL_EXPORT_DIR": tmpdir}), \
+                 patch.object(eet, "verify_econtract_token", return_value=fake_identity), \
+                 patch.object(eet, "fetch_ai_agent_contracts", return_value=(fake_entities, 1)):
                 out = eet._export_statistical_report_excel(
                     report_type="received_contracts",
-                    token_authorization="tok",
-                    org_id=10,
+                    token_authorization="tok-secret",
                     start_date="01/12/2026",
                     end_date="31/12/2026",
+                    configurable={"_sse_action": sse_action},
                 )
 
-            self.assertIn("Đã tạo file Excel thành công ở chế độ nội bộ", out)
-            self.assertEqual(len(list(Path(tmpdir).glob("*.xlsx"))), 1)
+            self.assertNotIn("tok-secret", out)
+            self.assertNotIn("http://", out)
+            self.assertNotIn("https://", out)
+            self.assertIn("excel", sse_action)
+            self.assertEqual(list(sse_action["excel"].keys()), ["fileId"])
+            file_id = sse_action["excel"]["fileId"]
+            self.assertRegex(file_id, ees.FILE_ID_PATTERN)
+            xlsx_path = Path(tmpdir) / f"{file_id}.xlsx"
+            meta_path = Path(tmpdir) / f"{file_id}.meta.json"
+            self.assertTrue(xlsx_path.exists())
+            self.assertTrue(xlsx_path.read_bytes().startswith(b"PK"))
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            self.assertEqual(meta["owner_user_id"], 77)
+            self.assertEqual(meta["owner_org_id"], 88)
+            self.assertEqual(meta["contract_ids"], ["501"])
+            self.assertNotIn("tok-secret", meta_path.read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(HAS_FASTAPI, "fastapi not installed in this venv")
+    def test_reports_router_headers_and_error_response(self):
+        from app.gateway.routers import reports
+
+        headers = {
+            "X-Report-User-Id": "123",
+            "X-Report-Org-Id": "456",
+            "X-Report-Authorized": "true",
+            "X-Report-Expires-At": "1767001800000",
+        }
+        with patch.object(reports, "serve_report_file", return_value=(b"PK\x03\x04ok", headers)):
+            resp = reports.download_report_file("rpt_abc123", authorization="Bearer tok")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.media_type, ees.XLSX_CONTENT_TYPE)
+        self.assertEqual(resp.headers["content-type"], ees.XLSX_CONTENT_TYPE)
+        self.assertEqual(resp.headers["x-report-user-id"], "123")
+        self.assertEqual(resp.headers["x-report-org-id"], "456")
+        self.assertEqual(resp.headers["x-report-authorized"], "true")
+        self.assertEqual(resp.headers["x-report-expires-at"], "1767001800000")
+
+        with patch.object(reports, "serve_report_file", side_effect=ees.ReportFileError(403, "Forbidden")):
+            err_resp = reports.download_report_file("rpt_abc123", authorization="Bearer tok")
+        self.assertEqual(err_resp.status_code, 403)
+        self.assertEqual(err_resp.headers["cache-control"], "no-store")
+        self.assertEqual(json.loads(err_resp.body.decode("utf-8")), {"detail": "Forbidden"})
 
 
 if __name__ == "__main__":

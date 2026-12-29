@@ -164,6 +164,7 @@ def _build_runnable_config(
     agent_name: str | None = None,
     org_id: str | None = None,
     token_authorization: str | None = None,
+    sse_action: dict[str, Any] | None = None,
 ) -> dict:
     """Build a RunnableConfig dict suitable for agent invocation."""
     from langchain_core.runnables import RunnableConfig
@@ -179,6 +180,8 @@ def _build_runnable_config(
         "org_id": org_id,
         "token_authorization": token_authorization,
     }
+    if sse_action is not None:
+        configurable["_sse_action"] = sse_action
     if agent_name is not None:
         configurable["agent_name"] = agent_name
 
@@ -393,6 +396,9 @@ async def _stream_generator(
     # 2. Lấy danh sách tên model (định danh duy nhất trong code)
     model_names = [model.name for model in config.models]
 
+    sse_action: dict[str, Any] = {}
+    emitted_actions: set[str] = set()
+
     # Build override kwargs — only pass keys explicitly set
     config = _build_runnable_config(
         thread_id=thread_id,
@@ -406,6 +412,7 @@ async def _stream_generator(
         agent_name=request_obj.agent_name,
         org_id=request_obj.org_id,
         token_authorization=request_obj.token_authorization,
+        sse_action=sse_action,
     )
 
     logger.info(
@@ -435,17 +442,23 @@ async def _stream_generator(
                 )
 
             elif evt_type == "message_ai":
-                yield _sse_frame(
-                    "message",
-                    {
-                        "request_id": request_id,
-                        "thread_id": thread_id,
-                        "type": "ai",
-                        "content": data["content"],
-                        "id": data.get("id"),
-                        "usage_metadata": data.get("usage_metadata"),
-                    },
-                )
+                pending_actions = {
+                    k: sse_action[k]
+                    for k in ("email_template_id", "excel")
+                    if k in sse_action and k not in emitted_actions
+                }
+                msg_payload: dict[str, Any] = {
+                    "request_id": request_id,
+                    "thread_id": thread_id,
+                    "type": "ai",
+                    "content": data["content"],
+                    "id": data.get("id"),
+                    "usage_metadata": data.get("usage_metadata"),
+                }
+                if pending_actions:
+                    msg_payload.update(pending_actions)
+                    emitted_actions.update(pending_actions.keys())
+                yield _sse_frame("message", msg_payload)
 
             elif evt_type == "message_tool":
                 if data.get("name") == "web_fetch":
@@ -486,7 +499,24 @@ async def _stream_generator(
                 last_values_data = data
 
             elif evt_type == "end":
-                # Trả về event 'values' duy nhất dựa trên dữ liệu cuối cùng nhận được trước khi kết thúc
+                pending_actions = {
+                    k: sse_action[k]
+                    for k in ("email_template_id", "excel")
+                    if k in sse_action and k not in emitted_actions
+                }
+                if pending_actions:
+                    yield _sse_frame(
+                        "message",
+                        {
+                            "request_id": request_id,
+                            "thread_id": thread_id,
+                            "type": "ai",
+                            "content": "",
+                            **pending_actions,
+                        },
+                    )
+                    emitted_actions.update(pending_actions.keys())
+
                 if last_values_data:
                     yield _sse_frame(
                         "values",
@@ -548,7 +578,7 @@ async def chat_stream(
     if body.message_id is None:
         body.message_id = str(uuid.uuid4())
 
-    logger.info(f"Body: {body}")
+    logger.info("Body: %s", body.model_dump(exclude={"token_authorization"}))
 
     return StreamingResponse(
         _stream_generator(body, thread_id, body.message_id, request),

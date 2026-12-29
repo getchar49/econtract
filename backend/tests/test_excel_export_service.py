@@ -1,9 +1,10 @@
-"""Offline unit tests for excel_export_service (TN2 foundation)."""
+"""Offline unit tests for excel_export_service (YC2)."""
 
 from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import os
 import sys
 import tempfile
@@ -20,6 +21,20 @@ _df_tools = sys.modules.setdefault("deerflow.tools", types.ModuleType("deerflow.
 _df_tools.__path__ = [str(HARNESS_DIR / "deerflow" / "tools")]
 _df_builtins = sys.modules.setdefault("deerflow.tools.builtins", types.ModuleType("deerflow.tools.builtins"))
 _df_builtins.__path__ = [str(HARNESS_DIR / "deerflow" / "tools" / "builtins")]
+
+if "requests" not in sys.modules:
+    try:
+        import requests  # noqa: F401
+    except ImportError:
+        _req = types.ModuleType("requests")
+
+        class RequestException(Exception):
+            pass
+
+        _req.RequestException = RequestException
+        _req.post = MagicMock()
+        sys.modules["requests"] = _req
+
 _URL_SPEC = importlib.util.spec_from_file_location(
     "deerflow.tools.builtins.econtract_urls",
     HARNESS_DIR / "deerflow" / "tools" / "builtins" / "econtract_urls.py",
@@ -29,122 +44,221 @@ sys.modules["deerflow.tools.builtins.econtract_urls"] = _url_mod
 _URL_SPEC.loader.exec_module(_url_mod)
 
 _MODULE_PATH = HARNESS_DIR / "deerflow" / "tools" / "builtins" / "excel_export_service.py"
-_SPEC = importlib.util.spec_from_file_location("excel_export_service", _MODULE_PATH)
+_SPEC = importlib.util.spec_from_file_location("deerflow.tools.builtins.excel_export_service", _MODULE_PATH)
 ees = importlib.util.module_from_spec(_SPEC)
-sys.modules["excel_export_service"] = ees
+sys.modules["deerflow.tools.builtins.excel_export_service"] = ees
 _SPEC.loader.exec_module(ees)
 
 HAS_OPENPYXL = importlib.util.find_spec("openpyxl") is not None
 
 
-class TestExcelExportService(unittest.TestCase):
-    def test_sanitize_filename(self):
-        self.assertEqual(ees.sanitize_filename("../hack/báo cáo 12/2026.xlsx"), "2026.xlsx")
-        self.assertEqual(ees.sanitize_filename("bao_cao_thang_12"), "bao_cao_thang_12.xlsx")
-        self.assertEqual(ees.sanitize_filename("   "), "bao_cao_thong_ke.xlsx")
+def _mock_resp(status_code: int = 200, json_data=None, text: str = "{}") -> MagicMock:
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.text = text
+    if json_data is None:
+        resp.json.side_effect = ValueError("No JSON")
+    else:
+        resp.json.return_value = json_data
+    return resp
 
-    def test_save_temp_and_ttl_cleanup(self):
+
+class TestExcelExportService(unittest.TestCase):
+    def test_verify_econtract_token_success_and_strips_bearer(self):
+        resp = _mock_resp(
+            200,
+            {"success": True, "type": 0, "customer": {"id": 123, "organization_id": 456}},
+        )
+        with patch.dict(os.environ, {"URL_VERIFY_TOKEN": "http://mock/api/v1/token"}), \
+             patch.object(ees.requests, "post", return_value=resp) as mock_post:
+            identity = ees.verify_econtract_token("Bearer raw-jwt-token")
+
+        self.assertEqual(identity.user_id, 123)
+        self.assertEqual(identity.org_id, 456)
+        self.assertEqual(mock_post.call_args.kwargs["json"], {"access_token": "raw-jwt-token"})
+
+    def test_verify_econtract_token_rejects_invalid_or_wrong_type(self):
+        env = {"URL_VERIFY_TOKEN": "http://mock/api/v1/token"}
+        with patch.dict(os.environ, env):
+            with patch.object(ees.requests, "post", return_value=_mock_resp(401, {"success": False})):
+                with self.assertRaises(ees.ReportFileError) as ctx:
+                    ees.verify_econtract_token("expired-jwt")
+                self.assertEqual(ctx.exception.status_code, 401)
+
+            with patch.object(
+                ees.requests,
+                "post",
+                return_value=_mock_resp(200, {"success": True, "type": 1, "customer": {"id": 1, "organization_id": 2}}),
+            ):
+                with self.assertRaises(ees.ReportFileError) as ctx:
+                    ees.verify_econtract_token("wrong-type-jwt")
+                self.assertEqual(ctx.exception.status_code, 401)
+
+            with patch.object(ees.requests, "post", return_value=_mock_resp(502, {})):
+                with self.assertRaises(ees.ReportFileError) as ctx:
+                    ees.verify_econtract_token("tok")
+                self.assertEqual(ctx.exception.status_code, 503)
+
+    def test_fetch_ai_agent_contracts_paginates_and_handles_all_limit(self):
+        env = {"URL_AI_AGENT_CONTRACT_SEARCH": "http://mock/api/v1/contracts/ai-agent/contracts/search"}
+        page0 = _mock_resp(
+            200,
+            {"total_pages": 2, "total_elements": 3, "entities": [{"contract_id": 10}, {"contract_id": 11}]},
+        )
+        page1 = _mock_resp(
+            200,
+            {"total_pages": 2, "total_elements": 3, "entities": [{"contract_id": 12}]},
+        )
+        with patch.dict(os.environ, env), \
+             patch.object(ees.requests, "post", side_effect=[page0, page1]) as mock_post:
+            items, total = ees.fetch_ai_agent_contracts(
+                token_authorization="tok",
+                source="CREATED",
+                max_records=10,
+            )
+        self.assertEqual(total, 3)
+        self.assertEqual([x["contract_id"] for x in items], [10, 11, 12])
+        self.assertEqual(mock_post.call_count, 2)
+
+        with patch.dict(os.environ, env), \
+             patch.object(ees.requests, "post", return_value=_mock_resp(400, {"message": "exceeded 100"})):
+            with self.assertRaises(ees.ReportFileError) as ctx:
+                ees.fetch_ai_agent_contracts(token_authorization="tok", source="ALL")
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("100 bản ghi", ctx.exception.detail)
+
+    def test_save_and_serve_report_file_full_lifecycle(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             out_dir = Path(tmpdir)
-            old_file = out_dir / "old_report.xlsx"
-            old_file.write_bytes(b"old-data")
-            # Backdate mtime by 2 hours
-            old_ts = time.time() - 7200
-            os.utime(old_file, (old_ts, old_ts))
-
-            saved = ees.save_temp_excel_file(
-                filename="fresh_report.xlsx",
-                content=b"PK\x03\x04fresh",
+            xlsx_bytes = b"PK\x03\x04fake-xlsx-content"
+            fixed_now = 1_767_000_000_000
+            stored = ees.save_report_file(
+                filename="danh_sach.xlsx",
+                content=xlsx_bytes,
+                owner_user_id=123,
+                owner_org_id=456,
+                source_query={"source": "CREATED", "from_date": "2026-12-01", "to_date": "2026-12-31"},
+                contract_ids=["101", "102"],
                 output_dir=out_dir,
-                ttl_seconds=3600,
+                now_ms=fixed_now,
             )
-            self.assertFalse(old_file.exists(), "Expired file should be cleaned up")
-            self.assertTrue(saved.exists(), "Fresh file should exist")
-            self.assertEqual(saved.read_bytes(), b"PK\x03\x04fresh")
+            self.assertRegex(stored.file_id, ees.FILE_ID_PATTERN)
+            self.assertEqual(stored.expires_at_ms - fixed_now, ees.MAX_TTL_MS)
 
-    def test_handoff_proxy_mode(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            env = {
-                "URL_ECONTRACT_EXCEL_PROXY_PATTERN": "https://econtractdev.mobifone.ai/ai-files/{bot_id}/{thread_id}/{filename}",
-            }
-            with patch.dict(os.environ, env, clear=False):
-                os.environ.pop("URL_ECONTRACT_UPLOAD_EXCEL", None)
-                res = ees.handoff_excel_file(
-                    filename="bao_cao.xlsx",
-                    content=b"PK\x03\x04dummy",
-                    output_dir=Path(tmpdir),
-                    bot_id="u1",
-                    thread_id="t9",
+            identity_ok = ees.VerifiedCaller(user_id=123, org_id=456)
+            entities_ok = [{"contract_id": 101}, {"contract_id": 102}, {"contract_id": 103}]
+
+            # First and second download: exact headers & fixed X-Report-Expires-At (never extended)
+            with patch.object(ees, "verify_econtract_token", return_value=identity_ok), \
+                 patch.object(ees, "fetch_ai_agent_contracts", return_value=(entities_ok, 3)):
+                b1, h1 = ees.serve_report_file(
+                    file_id=stored.file_id,
+                    authorization_header="Bearer tok-ok",
+                    output_dir=out_dir,
+                    now_ms=fixed_now + 10_000,
                 )
-            self.assertEqual(res["mode"], "econtract_proxy")
-            self.assertTrue(res["download_url"].startswith("https://econtractdev.mobifone.ai/ai-files/u1/t9/bao_cao_"))
-            self.assertTrue(Path(res["local_path"]).exists())
+                b2, h2 = ees.serve_report_file(
+                    file_id=stored.file_id,
+                    authorization_header="Bearer tok-ok",
+                    output_dir=out_dir,
+                    now_ms=fixed_now + 60_000,
+                )
 
-    def test_handoff_upload_mode(self):
-        fake_requests = types.ModuleType("requests")
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.text = '{"data": {"download_url": "https://econtractdev.mobifone.ai/files/abc123"}}'
-        mock_resp.json.return_value = {"data": {"download_url": "https://econtractdev.mobifone.ai/files/abc123"}}
-        fake_requests.post = MagicMock(return_value=mock_resp)
+            self.assertEqual(b1, xlsx_bytes)
+            self.assertEqual(b2, xlsx_bytes)
+            self.assertEqual(h1["X-Report-User-Id"], "123")
+            self.assertEqual(h1["X-Report-Org-Id"], "456")
+            self.assertEqual(h1["X-Report-Authorized"], "true")
+            self.assertEqual(h1["X-Report-Expires-At"], str(stored.expires_at_ms))
+            self.assertEqual(h1["X-Report-Expires-At"], h2["X-Report-Expires-At"])
 
-        with patch.dict(os.environ, {"URL_ECONTRACT_UPLOAD_EXCEL": "http://mock/api/v1/ai-files/upload"}), \
-             patch.dict(sys.modules, {"requests": fake_requests}):
-            res = ees.handoff_excel_file(
-                filename="thong_ke.xlsx",
-                content=b"PK\x03\x04dummy",
-                token_authorization="secret-jwt",
-            )
-        self.assertEqual(res["mode"], "econtract_upload")
-        self.assertEqual(res["download_url"], "https://econtractdev.mobifone.ai/files/abc123")
-        self.assertEqual(
-            fake_requests.post.call_args.kwargs["headers"]["Authorization"],
-            "Bearer secret-jwt",
-        )
+            # 401 missing/invalid token, followed by 403 wrong user (no bleed)
+            with self.assertRaises(ees.ReportFileError) as ctx_no_auth:
+                ees.serve_report_file(
+                    file_id=stored.file_id,
+                    authorization_header="",
+                    output_dir=out_dir,
+                    now_ms=fixed_now + 10_000,
+                )
+            self.assertEqual(ctx_no_auth.exception.status_code, 401)
 
-    @unittest.skipUnless(HAS_OPENPYXL, "openpyxl not installed in this venv")
-    def test_build_contract_status_report_excel_real_workbook(self):
-        import openpyxl
+            with patch.object(ees, "verify_econtract_token", return_value=ees.VerifiedCaller(user_id=999, org_id=456)):
+                with self.assertRaises(ees.ReportFileError) as ctx_user:
+                    ees.serve_report_file(
+                        file_id=stored.file_id,
+                        authorization_header="Bearer tok-other-user",
+                        output_dir=out_dir,
+                        now_ms=fixed_now + 10_000,
+                    )
+                self.assertEqual(ctx_user.exception.status_code, 403)
 
-        rows = [
-            {
-                "orgName": "Trung tâm CNTT",
-                "processed": 120,
-                "processing": 15,
-                "prepare_expires": 3,
-                "waiting": 5,
-                "rejected": 2,
-                "canceled": 1,
-                "expired": 0,
-                "liquidated": 10,
-                "total": 153,
-            },
-            {
-                "orgName": "Phòng Big Data",
-                "processed": 40,
-                "processing": 5,
-                "prepare_expires": 1,
-                "waiting": 2,
-                "rejected": 0,
-                "canceled": 0,
-                "expired": 0,
-                "liquidated": 3,
-                "total": 50,
-            },
-        ]
-        filename, content = ees.build_contract_status_report_excel(rows, "01/12/2026", "31/12/2026")
-        self.assertTrue(filename.endswith(".xlsx"))
-        self.assertTrue(content.startswith(b"PK"))
+            # 403 wrong org
+            with patch.object(ees, "verify_econtract_token", return_value=ees.VerifiedCaller(user_id=123, org_id=999)):
+                with self.assertRaises(ees.ReportFileError) as ctx_org:
+                    ees.serve_report_file(
+                        file_id=stored.file_id,
+                        authorization_header="Bearer tok-other-org",
+                        output_dir=out_dir,
+                        now_ms=fixed_now + 10_000,
+                    )
+                self.assertEqual(ctx_org.exception.status_code, 403)
 
-        wb = openpyxl.load_workbook(io.BytesIO(content))
-        ws = wb["ThongKeTrangThai"]
-        self.assertEqual(ws["A1"].value, "BÁO CÁO THỐNG KÊ SỐ LƯỢNG HỢP ĐỒNG THEO TRẠNG THÁI")
-        self.assertEqual(ws["B4"].value, "Đơn vị / Tổ chức")
-        self.assertEqual(ws["A5"].value, "Tổng")
-        self.assertEqual(ws["B5"].value, "Trung tâm CNTT")
-        self.assertEqual(ws["K5"].value, 153)
-        self.assertEqual(ws["A6"].value, 1)
-        self.assertEqual(ws["B6"].value, "Phòng Big Data")
+            # 403 partial revocation (contract 102 no longer accessible)
+            with patch.object(ees, "verify_econtract_token", return_value=identity_ok), \
+                 patch.object(ees, "fetch_ai_agent_contracts", return_value=([{"contract_id": 101}], 1)):
+                with self.assertRaises(ees.ReportFileError) as ctx_revoked:
+                    ees.serve_report_file(
+                        file_id=stored.file_id,
+                        authorization_header="Bearer tok-ok",
+                        output_dir=out_dir,
+                        now_ms=fixed_now + 10_000,
+                    )
+                self.assertEqual(ctx_revoked.exception.status_code, 403)
+
+            # 404 invalid fileId and missing fileId
+            with self.assertRaises(ees.ReportFileError) as ctx_bad_id:
+                ees.serve_report_file(
+                    file_id="../escape",
+                    authorization_header="Bearer tok-ok",
+                    output_dir=out_dir,
+                )
+            self.assertEqual(ctx_bad_id.exception.status_code, 404)
+
+            with patch.object(ees, "verify_econtract_token", return_value=identity_ok):
+                with self.assertRaises(ees.ReportFileError) as ctx_missing:
+                    ees.serve_report_file(
+                        file_id="nonexistent_file_123",
+                        authorization_header="Bearer tok-ok",
+                        output_dir=out_dir,
+                    )
+                self.assertEqual(ctx_missing.exception.status_code, 404)
+
+            # 410 expired file + auto cleanup
+            with patch.object(ees, "verify_econtract_token", return_value=identity_ok):
+                with self.assertRaises(ees.ReportFileError) as ctx_expired:
+                    ees.serve_report_file(
+                        file_id=stored.file_id,
+                        authorization_header="Bearer tok-ok",
+                        output_dir=out_dir,
+                        now_ms=stored.expires_at_ms + 1,
+                    )
+                self.assertEqual(ctx_expired.exception.status_code, 410)
+            self.assertFalse((out_dir / f"{stored.file_id}.xlsx").exists())
+            self.assertFalse((out_dir / f"{stored.file_id}.meta.json").exists())
+
+    def test_save_report_file_rejects_oversized_xlsx(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaises(ees.ReportFileError) as ctx:
+                ees.save_report_file(
+                    filename="huge.xlsx",
+                    content=b"0" * (ees.MAX_XLSX_BYTES + 1),
+                    owner_user_id=1,
+                    owner_org_id=2,
+                    source_query={"source": "CREATED"},
+                    contract_ids=["1"],
+                    output_dir=Path(tmpdir),
+                )
+            self.assertEqual(ctx.exception.status_code, 400)
 
     @unittest.skipUnless(HAS_OPENPYXL, "openpyxl not installed in this venv")
     def test_build_contract_list_excel_real_workbook(self):
@@ -152,6 +266,7 @@ class TestExcelExportService(unittest.TestCase):
 
         contracts = [
             {
+                "contract_id": 101,
                 "name": "Hợp đồng cung cấp dịch vụ A",
                 "contract_no": "HD-2026-001",
                 "status": 20,
@@ -161,6 +276,7 @@ class TestExcelExportService(unittest.TestCase):
                 "contract_uid": "UID-001",
             },
             {
+                "contract_id": 102,
                 "name": "Hợp đồng bảo trì B",
                 "contract_no": "HD-2026-002",
                 "status": 30,
@@ -175,6 +291,7 @@ class TestExcelExportService(unittest.TestCase):
             status_mapping={20: "Đang xử lý", 30: "Đã ký hoàn thành"},
         )
         self.assertTrue(filename.endswith(".xlsx"))
+        self.assertTrue(content.startswith(b"PK"))
         wb = openpyxl.load_workbook(io.BytesIO(content))
         ws = wb["DanhSachHopDong"]
         self.assertEqual(ws["D5"].value, "Đang xử lý")
